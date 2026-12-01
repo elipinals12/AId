@@ -1,6 +1,6 @@
-# AId
+# ⬇️ DOWNLOAD & INSTALL AId ⬇️
 
-# ⬇️ Get AId
+**Pick your computer below and follow the 2 steps.**
 
 ## 🪟 Windows
 ### 1. Click **[Download AId for Windows](https://github.com/elipinals12/AId/releases/latest/download/AId.exe)**
@@ -33,7 +33,14 @@ curl -fsSL https://github.com/elipinals12/AId/releases/latest/download/install.s
 
 </details>
 
+<br>
+
 ---
+---
+
+<br>
+
+# AId
 
 ## What it is
 
