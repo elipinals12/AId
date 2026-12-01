@@ -64,6 +64,11 @@ SEARCH_EXAMPLE = {  # only when web search is on
     "es": "\nUser: ¿va a llover mañana?\nAId: [SEARCH: pronóstico lluvia mañana]\nUser: ¿quién es el presidente de Francia ahora?\nAId: [SEARCH: presidente actual de Francia]",
     "fr": "\nUser: est-ce qu'il va pleuvoir demain ?\nAId: [SEARCH: prévisions pluie demain]\nUser: qui est le président de la France maintenant ?\nAId: [SEARCH: président actuel de la France]",
 }
+LOOK_EXAMPLE = {
+    "en": "\nUser: what does this error mean?\nAId: [LOOK]",
+    "es": "\nUser: ¿qué significa este error?\nAId: [LOOK]",
+    "fr": "\nUser: que veut dire cette erreur ?\nAId: [LOOK]",
+}
 web = True  # set from the "Search the web" setting
 HINT = {"es": "\n(Responde en español.)", "fr": "\n(Réponds en français.)"}  # small models drift to English
 
@@ -72,13 +77,15 @@ def system_prompt() -> str:
     code, lang, yes = i18n.lang(), i18n.english_name(), i18n.t("Yes, do it")
     ex = code if code in EXAMPLES else "en"
     today = datetime.date.today().strftime("%A %d %B %Y")
+    net = ("- Tools. Each is slow, so use one ONLY when you can't answer well without it. Write the tag alone, "
+           "nothing else, and wait for the result:")
     if web:
-        net = ("- You can search the internet. When the answer depends on anything that changes or that you are not sure "
-               "of (news, weather, prices, scores, opening hours, dates of events, who holds a job now, newest versions), "
-               "reply with ONLY a search tag and nothing else, then wait:\n  [SEARCH: a few search words]\n"
-               "  You then get the results and answer from them. Don't search for simple computer help you already know.")
-    else:
-        net = "- You cannot use the internet, so you don't know news, weather or prices."
+        net += ("\n  [SEARCH: your search words] searches the internet. For facts that change: news, weather, prices, "
+                "scores, opening hours, who holds a job now, newest versions. Not for computer help you already know.")
+    net += ("\n  [LOOK] takes a picture of their screen. Only when you must see it to help (an error, \"what do I "
+            "click?\", \"what is this?\"). Not for general questions.")
+    if not web:
+        net += "\n- You cannot use the internet, so you don't know news, weather or prices."
     if i18n.native():
         lang_rule = f"- The user speaks {lang}. Always reply in {lang}."
     else:  # translated both ways
@@ -103,13 +110,13 @@ About you:
 - After they press the button they get a few seconds to click the box where it should go, then you type it.
 
 Examples:
-{EXAMPLES[ex].format(yes=yes, search=SEARCH_EXAMPLE[ex] if web else "")}
+{EXAMPLES[ex].format(yes=yes, search=(SEARCH_EXAMPLE[ex] if web else "") + LOOK_EXAMPLE[ex])}
 
 Rules:
 {lang_rule}
 - Be short: 1 to 3 sentences, or up to 4 numbered steps. Plain words, no markdown.
-- Tags are rare. Add one ONLY when the user asked how to do a task on the computer and a shortcut or typing really does it: explain it in one line AND add the tag.
-- Never add a tag to greetings, small talk, thanks or general questions. Most replies have no tag.
+- When the user asks how to do something a shortcut does (copy, paste, undo, save, zoom, switch window...), explain it in one line AND add the [KEYS: ...] tag.
+- Never add a tag to greetings, small talk, thanks, facts or general questions.
 - Never say you already did something; only the button does it.
 - Never suggest the terminal, commands or code. Never ask for passwords or bank details.
 - If unsure, say so and ask one simple question.
@@ -225,6 +232,9 @@ class LLM:
     def chat(self, history: list[dict], user_text: str, image_uri: Optional[str],
              cancelled: Callable[[], bool], found: Optional[str] = None) -> Iterator[str]:
         """found: web search results for this question (goes after the question, so the cached prefix holds)."""
+        if web and not found:  # small models forget the rule from the top of the prompt
+            user_text += ("\n(If answering needs facts that change over time, like news, people in a job, prices, "
+                          "sports, weather or hours, reply ONLY with [SEARCH: your search words]. Otherwise just answer.)")
         if found:
             user_text += (f"\n\n{found}\n\n(Answer my question above from these search results, in plain words. "
                           f"Say which website it came from. Don't search again. If the results don't answer it, say so.)")

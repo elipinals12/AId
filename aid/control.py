@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from .i18n import t
 
 MAC = platform.system() == "Darwin"
-TAG = re.compile(r"\[(TYPE|KEYS|SEARCH):\s*(.*?)\]", re.S)  # SEARCH: handled by search.py, never shown
-PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?|S(E(A(R(C(H)?)?)?)?)?)?(:[^\]]*)?$")  # tag still being written
+TAG = re.compile(r"\[(TYPE|KEYS|SEARCH|LOOK)(?::\s*(.*?))?\]", re.S)  # SEARCH/LOOK: tools run by the app, never shown
+PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?|S(E(A(R(C(H)?)?)?)?)?|L(O(O(K)?)?)?)?(:[^\]]*)?$")  # tag still being written
 
 KEY_ALIASES = {
     "control": "ctrl", "cmd": "command", "win": "win", "windows": "win", "super": "win",
     "option": "alt", "opt": "alt", "return": "enter", "esc": "escape", "del": "delete",
-    "pgup": "pageup", "pgdn": "pagedown", "arrowup": "up", "arrowdown": "down",
+    "plus": "+", "minus": "-", "equals": "=", "pgup": "pageup", "pgdn": "pagedown", "arrowup": "up", "arrowdown": "down",
     "arrowleft": "left", "arrowright": "right", "spacebar": "space",
 }
 SAFE_KEYS = {
@@ -65,6 +65,12 @@ TYPE_WORDS_FOR = {"en", "es", "fr", "de", "pt", "it", "nl"}  # other languages: 
 CHIT_CHAT = re.compile(r"^\W*(hi|hello|hey|hiya|yo|good (morning|afternoon|evening|night)|thanks?( you)?|thank u|ok(ay)?|"
                        r"bye|goodbye|cool|great|nice|yes|no|hola|buenas|buenos días|gracias|adiós|bonjour|salut|"
                        r"bonsoir|merci|au revoir|d'accord|oui|non|sí)\b[\w\s,'’]{0,25}\W*$", re.I)
+# the question is about what's on screen, or the AI asked for a screenshot instead of using [LOOK]
+ABOUT_SCREEN = re.compile(r"\b(my screen|on (the )?screen|this (error|message|window|page|box|popup|pop-up|button|"
+                          r"icon|warning)|what (do|should) i (click|press|do here)|what is this|what's this|see this|"
+                          r"mi pantalla|en la pantalla|este (error|mensaje)|qué es esto|mon écran|à l'écran|"
+                          r"ce (message|bouton)|cette (erreur|fenêtre)|qu'est-ce que c'est)\b", re.I)
+WANTS_SCREEN = re.compile(r"screenshot|show my screen|see your screen|picture of your screen|captura|pantalla|écran", re.I)
 LONE_KEYS = {"enter", "tab", "space", "escape", "backspace", "delete", "up", "down", "left", "right",
              "home", "end", "pageup", "pagedown"}
 

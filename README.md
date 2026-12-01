@@ -44,7 +44,7 @@ curl -fsSL https://github.com/elipinals12/AId/releases/latest/download/install.s
 
 ## What it is
 
-A free AI helper for people who find computers hard. It sits on one side of the screen, listens, looks at your screen when asked, answers out loud, and can type or press shortcuts for you after you say yes. Runs fully on your computer: no account, nothing sent online.
+A free AI helper for people who find computers hard. It sits on one side of the screen, listens, looks at your screen when needed, searches the web for up-to-date answers, answers out loud, and can type or press shortcuts for you after you say yes. The AI runs fully on your computer: no account. Only web search words go online (switch off in Settings).
 
 ## Using it
 
@@ -57,7 +57,15 @@ A free AI helper for people who find computers hard. It sits on one side of the 
 | **Stop** | Stops the answer and the voice. |
 | **New chat** / **Chats** | Start fresh / reopen any earlier chat (screenshots kept, click to enlarge) and keep going. |
 | **◀ ▶** | Flip sides. Drag the edge to resize. |
-| **Settings** | Language, read aloud, text size. **Advanced**: AI model. |
+| **Settings** | Language, read aloud, voice speed (0.25×–3×), web search on/off, text size. **Advanced**: AI model. |
+
+**Tools the AI uses by itself, only when needed (each one is slow):**
+
+| Tag the AI writes | Does |
+|---|---|
+| `[SEARCH: words]` | Searches the web (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages, answers from them and names the sources. You see the sites go by while it reads. Questions that are clearly about something current search straight away. |
+| `[LOOK]` | Takes a screenshot and answers again with it (also automatic for "what's this error on my screen?"). |
+| `[KEYS: ctrl+c]` / `[TYPE: text]` | Offers a green **Yes, do it** button. Never for greetings or small talk. |
 
 AId remembers the whole conversation. Old screenshots stay in the chat but only the text goes back to the AI, so it stays fast.
 
@@ -81,7 +89,7 @@ English, Español and Français are one click on the first screen; **More langua
 | Linux | 64-bit; Ubuntu 20.04+, Debian 11+, Mint 20+, Fedora 34+ or similar; X11 (Wayland blocks typing and screenshots) |
 | Memory | 8 GB minimum, 16 GB+ recommended |
 | Disk | ~5 GB free (more for bigger models) |
-| Internet | First download, and when picking a new language or model |
+| Internet | First download, new languages/models, web search, updates |
 
 Mac: allow **Microphone**, **Accessibility** (typing) and **Screen Recording** (Show my screen) when asked.
 
@@ -108,6 +116,8 @@ Text replies start almost instantly: AId reads along while you type or talk, and
 | Translation | NLLB-200 distilled 600M, int8, CTranslate2 (CC-BY-NC: fine, AId is non-profit) |
 | Window | customtkinter |
 
+**Updates:** automatic. Every 6 h AId checks the latest GitHub release, downloads it quietly, and switches to it at the next start or after 15 min untouched (the open chat comes back).
+
 **Install:** the install scripts fetch the right file from the latest release and open it (no Gatekeeper/SmartScreen prompt). Any downloaded copy installs itself on first run, adds shortcuts, and later downloads update it in place. Only one AId runs at a time.
 
 | OS | Installs to | Data (settings, chats, models) |
@@ -125,4 +135,4 @@ python main.py
 
 - NVIDIA GPU: install llama-cpp-python with `CMAKE_ARGS="-DGGML_CUDA=on"` first.
 - Build: `pip install pyinstaller && python build.py` → `dist/`.
-- Release: push a tag like `v0.2.0`. CI builds Windows, Mac (Apple chip + Intel) and Linux (on Debian 11, PortAudio bundled) and attaches the install scripts.
+- Release: push a tag like `v0.2.0` (CI writes it into `aid/version.py`; installed copies update to it by themselves). CI builds Windows, Mac (Apple chip + Intel) and Linux (on Debian 11, PortAudio bundled) and attaches the install scripts.

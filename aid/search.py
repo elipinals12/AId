@@ -7,6 +7,7 @@ import base64
 import concurrent.futures as cf
 import datetime
 import html
+import itertools
 import json
 import re
 import urllib.parse
@@ -25,10 +26,14 @@ TIMEOUT = 6
 CURRENT = re.compile(
     r"\b(today|tonight|tomorrow|yesterday|this (week|weekend|month|year)|right now|currently|latest|newest|"
     r"recent(ly)?|news|headlines?|weather|forecast|temperature|prices?|stock market|bitcoin|exchange rate|"
-    r"score|who won|election|open now|opening hours|near me|release date|20[2-3]\d|"
+    r"score|who won|election|open now|opening hours|near me|release date|20[2-3]\d|how much (is|are|does|do) .{0,40}cost|"
     r"is it (open|closed|raining|snowing)|"
     r"hoy|mañana|ahora mismo|noticias|clima|precio|aujourd'hui|demain|actualités|météo|prix)\b",
     re.I)
+# the AI said it needs the internet instead of using [SEARCH]: do it for it
+OFFERED = re.compile(r"search (the |for it on the )?(internet|web|online)|look (it|this) up online|"
+                     r"(don't|do not|can't|cannot) (have|access|browse|check)\b.{0,40}\b(internet|real-time|current|"
+                     r"up-to-date|latest|live)|my (knowledge|information) (is|may be|might be) (out of date|outdated|limited)", re.I)
 WEATHER = re.compile(r"\b(weather|forecast|temperature|rain(ing)?|snow(ing)?|sunny|clima|tiempo|lluvia|météo|pluie)\b", re.I)
 FILLER = re.compile(r"\b(what|what's|whats|is|the|will|be|it|in|at|for|today|tonight|tomorrow|this|week|weekend|now|"
                     r"right|current|currently|like|going|to|outside|how|weather|forecast|temperature|rain|raining|snow|"
@@ -129,6 +134,17 @@ def _ddg_lite(query: str) -> list[Source]:
     return [Source(_strip(t), _real_url(h), _strip(snips[i]) if i < len(snips) else "") for i, (h, t) in enumerate(links)]
 
 
+def _wikipedia(query: str) -> list[Source]:
+    """Steady fallback for facts about people, places, companies: Wikipedia's own search API."""
+    url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
+        {"action": "query", "list": "search", "srsearch": query, "srlimit": 3, "format": "json"})
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AId/1.0 (helper app)"}),
+                                timeout=TIMEOUT) as r:
+        hits = json.load(r)["query"]["search"]
+    return [Source(h["title"] + " - Wikipedia", "https://en.wikipedia.org/wiki/" + urllib.parse.quote(h["title"].replace(" ", "_")),
+                   _strip(h.get("snippet", ""))) for h in hits]
+
+
 def _engines(query: str) -> list[Source]:
     for engine in (_bing, _ddg_html, _ddg_lite):  # DuckDuckGo often shows bots a puzzle
         try:
@@ -143,22 +159,25 @@ def _engines(query: str) -> list[Source]:
 
 def results(question: str) -> list[Source]:
     """Search the question as asked and as bare keywords (engines fumble one or the other), best matches first."""
-    queries = list(dict.fromkeys([question, keywords(question)]))
-    with cf.ThreadPoolExecutor(len(queries)) as pool:
-        lists = list(pool.map(_engines, queries))
+    kw = keywords(question)
+    queries = list(dict.fromkeys([question, kw, " ".join(reversed(kw.split()))]))  # Bing sometimes reads only the 1st word
+
+    def wiki(_q):
+        try:
+            return _wikipedia(kw)
+        except Exception:
+            return []
+    with cf.ThreadPoolExecutor(len(queries) + 1) as pool:
+        lists = list(pool.map(_engines, queries)) + [pool.submit(wiki, kw).result()]
+    lists = [x for x in lists if x] or [[]]
     words = {w.lower() for w in re.findall(r"\w{3,}", keywords(question))}
     seen, merged = set(), []
-    for rank, group in enumerate(zip(*lists) if len(lists) > 1 else ([x] for x in lists[0])):
+    for rank, group in enumerate(itertools.zip_longest(*lists)):
         for s in group:
-            if s.url not in seen:
+            if s and s.url not in seen:
                 seen.add(s.url)
                 hits = len(words & set(re.findall(r"\w{3,}", (s.title + " " + s.snippet).lower())))
                 merged.append((-hits, rank, s))
-    for extra in lists:  # longer list's tail
-        for s in extra:
-            if s.url not in seen:
-                seen.add(s.url)
-                merged.append((0, 99, s))
     return [s for *_, s in sorted(merged, key=lambda x: (x[0], x[1]))]
 
 

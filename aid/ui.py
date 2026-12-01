@@ -743,6 +743,28 @@ class App:
                     "and say it may be out of date.)"), []
         return search.as_context(query, found), sites
 
+    def _look(self):
+        """Screenshot for the AI's [LOOK]: hide, grab, come back. From a background thread."""
+        done, box = threading.Event(), {}
+
+        def grab():
+            try:
+                from .screen import capture
+
+                box["shot"] = capture()
+            except Exception as e:
+                self.set_status(t("Couldn't take the screenshot: {e}", e=e))
+            finally:
+                self.bring_to_front()
+                done.set()
+
+        def hide():
+            self.root.withdraw()  # so we are not in the shot
+            self.root.after(400, grab)
+        self.ui(hide)
+        done.wait(15)
+        return box.get("shot")
+
     def _answer(self, text: str, uri, shot, rec):
         try:
             self.set_status(t("Looking at your screen...") if uri else t("Thinking..."), BUSY)
@@ -756,17 +778,30 @@ class App:
             found, sites = None, []
             if web and search.wants(asked_en):  # clearly about something current: don't wait for the AI to ask
                 found, sites = self._search(asked_en)
-            while True:
+            looked = bool(uri)
+            if not looked and control.ABOUT_SCREEN.search(text + " " + asked_en):  # needs to see it: look first
+                got = self._look()
+                looked = True
+                if got:
+                    shot, uri = got[0], got[1]
+                    self.set_status(t("Looking at your screen..."), BUSY)
+            for _round in range(3):  # answer, or use a tool (search / look) and answer again
                 if speak:
                     self.tts.begin()  # voice starts on the first finished sentence
-                reply, spoken, done_en, done_out, again = "", 0, 0, "", None
+                reply, spoken, done_en, done_out, tool = "", 0, 0, "", None
                 for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel, found):
                     if not reply:
                         self.set_status(t("Answering..."), BUSY)
                     reply += tok
-                    if web and found is None and (m := search.TAG.search(reply)):  # the AI wants to look it up
-                        again = m.group(1).strip() or asked_en
-                        break
+                    if (m := control.TAG.search(reply)) and m.group(1) in ("SEARCH", "LOOK") \
+                            and len(control.visible(reply[:m.start()])) < 60:  # a tool, not a tag after a full answer
+                        if m.group(1) == "SEARCH" and web and found is None:
+                            q = (m.group(2) or "").strip()
+                            tool = ("search", asked_en if not q or "search words" in q.lower() else q)
+                            break
+                        if m.group(1) == "LOOK" and not looked:
+                            tool = ("look", None)
+                            break
                     shown = control.visible(reply)  # action tags are hidden, not read aloud
                     if pivot:  # translate each finished sentence as it arrives
                         ends = [m.end() for m in SENTENCE_END.finditer(shown, done_en)]
@@ -779,10 +814,23 @@ class App:
                         self.tts.feed(shown[spoken:])
                         spoken = len(shown)
                     self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
-                if again is None or self.cancel:
+                if tool is None and not self.cancel:  # said it needs a tool instead of using it
+                    said_en = control.visible(reply)
+                    if web and found is None and search.OFFERED.search(said_en):
+                        tool = ("search", asked_en)
+                    elif not looked and control.WANTS_SCREEN.search(said_en):
+                        tool = ("look", None)
+                if tool is None or self.cancel:
                     break
-                self.tts.stop()  # drop anything said before the search; answer again with the results
-                found, sites = self._search(again)
+                self.tts.stop()  # drop anything said before the tool; answer again with what it got
+                if tool[0] == "search":
+                    found, sites = self._search(tool[1])
+                else:
+                    looked = True
+                    self.set_status(t("Looking at your screen..."), BUSY)
+                    got = self._look()
+                    if got:
+                        shot, uri = got[0], got[1]
             final = done_out if pivot and self.cancel else control.visible(reply)
             if pivot and not self.cancel:
                 final = (done_out + " " + from_en(final[done_en:])).strip()
@@ -805,7 +853,7 @@ class App:
             else:
                 said = asked_en + ("\n(I shared a screenshot of my screen.)" if uri else "")
                 rec.add("user", text, said, shot)  # the AI gets text only; the picture stays on screen
-                rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) == "SEARCH" else m.group(0), reply))
+                rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) in ("SEARCH", "LOOK") else m.group(0), reply))
                 rec.save()
         except Exception as e:
             self.set_status(t("Something went wrong: {e}", e=e))
