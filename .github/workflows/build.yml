@@ -18,7 +18,7 @@ jobs:
             file: dist/AId.exe
           - os: macos-14            # Apple Silicon, Metal
             file: dist/AId-macos.zip
-          - os: macos-13            # Intel Macs, CPU only
+          - os: macos-15-intel      # Intel Macs, CPU only
             file: dist/AId-macos-intel.zip
             cmake: -DGGML_METAL=OFF
     runs-on: ${{ matrix.os }}
@@ -31,12 +31,15 @@ jobs:
         shell: bash
         env:
           CMAKE_ARGS: ${{ matrix.cmake }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"  # run on macOS 11+, not just the build machine's version
         run: |
           python -m pip install --upgrade pip
           # prebuilt CPU wheel on Windows (avoid compiling); macOS wheel includes Metal
           pip install llama-cpp-python --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
           pip install -r requirements.txt pyinstaller
       - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: python build.py
       - name: Zip mac app
         if: runner.os == 'macOS'

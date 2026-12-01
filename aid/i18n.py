@@ -11,6 +11,7 @@ import json
 import locale
 import os
 import platform
+import re
 import string
 import subprocess
 from dataclasses import dataclass
@@ -84,12 +85,15 @@ def system_lang() -> str:
         elif platform.system() == "Darwin":
             out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True,
                                  text=True, timeout=2).stdout
-            tags.insert(0, out.strip("()\n \"").split('"')[0].strip())
+            tags[:0] = re.findall(r"[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)*", out)[:1]
         tags.append(locale.getlocale()[0] or "")
     except Exception:
         pass
     for tag in tags:
-        base = tag.split(".")[0].replace("_", "-").split("-")[0].lower()
+        tag = tag.split(".")[0].replace("_", "-").lower()
+        if tag.startswith("zh") and any(x in tag for x in ("hant", "tw", "hk", "mo")):
+            return "zh-Hant"
+        base = tag.split("-")[0]
         if base in LANGS:
             return base
     return "en"

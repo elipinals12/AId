@@ -42,8 +42,9 @@ def _windows(exe: Path) -> None:
     dest_dir = Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData" / "Local") / "Programs" / "AId"
     dest = dest_dir / "AId.exe"
     here = exe.resolve() == dest.resolve()
-    desktop_lnk = HOME / "Desktop" / "AId.lnk"
-    if here and desktop_lnk.exists():
+    start_lnk = Path(os.environ.get("APPDATA") or HOME / "AppData" / "Roaming") / \
+        "Microsoft" / "Windows" / "Start Menu" / "Programs" / "AId.lnk"
+    if here and start_lnk.exists():
         return
     if not here:  # downloaded copy: install it
         dest_dir.mkdir(parents=True, exist_ok=True)

@@ -707,7 +707,7 @@ class App:
                     self.tts.feed(shown[spoken:])
                     spoken = len(shown)
                 self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
-            final = control.visible(reply)
+            final = done_out if pivot and self.cancel else control.visible(reply)
             if pivot and not self.cancel:
                 final = (done_out + " " + from_en(final[done_en:])).strip()
                 if speak and len(final) > spoken:
@@ -929,6 +929,9 @@ class App:
 
     def _delete_chat(self, cid, b, row):
         """Two clicks: the first turns the button into a red 'Delete?'."""
+        if cid == self.chat_rec.id and self.lock.locked():
+            self.set_status(t("One moment, I'm still busy... (your question is kept below)"))
+            return
         if b.cget("text") == "\u2715":
             b.configure(text=t("Delete?"), fg_color=RED, hover_color=RED_HI, width=0)
             return
@@ -969,28 +972,36 @@ class App:
         search = ctk.CTkEntry(panel, font=self.f_body, fg_color=FIELD, text_color=TEXT, border_width=0,
                               placeholder_text="\U0001f50d " + t("Search"), height=int(SIZES.get(self.cfg["text_size"], 18) * 2.2))
         search.pack(fill="x", padx=8, pady=8)
-        lst = ctk.CTkScrollableFrame(panel, fg_color="transparent")
-        lst.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        # plain Tk list: 200+ fancy buttons would take seconds to draw
+        box = ctk.CTkFrame(panel, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        lst = tk.Listbox(box, font=self.f_body, bg=FIELD, fg=TEXT, selectbackground=BLUE, selectforeground=TEXT,
+                         highlightthickness=0, bd=0, activestyle="none", cursor="hand2", exportselection=False)
+        bar = ctk.CTkScrollbar(box, command=lst.yview)
+        lst.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        lst.pack(side="left", fill="both", expand=True)
         order = i18n.MAIN + sorted((c for c in i18n.LANGS if c not in i18n.MAIN), key=lambda c: i18n.LANGS[c].english)
         rows = []
         for c in order:
             L = i18n.LANGS[c]
             label = L.own if L.own.lower() == L.english.lower() else f"{L.own}  \u00b7  {L.english}"
-            b = ctk.CTkButton(lst, text=label, font=self.f_body, anchor="w", text_color=TEXT,
-                              fg_color=BLUE if c == i18n.lang() else FIELD, hover_color=GREY_HI, corner_radius=10,
-                              command=lambda c=c: self.set_language(c))
-            rows.append((f"{L.own} {L.english} {c}".lower(), b))
-            b.pack(fill="x", pady=2, padx=2)
+            rows.append((f"{L.own} {L.english} {c}".lower(), label, c))
+        shown: list = []
 
         def filt(_e=None):
             q = search.get().strip().lower()
-            for key, b in rows:
-                b.pack_forget()
-            for key, b in rows:
-                if q in key:
-                    b.pack(fill="x", pady=2, padx=2)
-            lst._parent_canvas.yview_moveto(0)
+            shown[:] = [r for r in rows if q in r[0]]
+            lst.delete(0, "end")
+            for i, r in enumerate(shown):
+                lst.insert("end", "  " + r[1])
+                if r[2] == i18n.lang():
+                    lst.itemconfigure(i, bg=GREY_HI)
+        filt()
+        lst.bind("<<ListboxSelect>>", lambda _e: lst.curselection() and self.root.after_idle(
+            lambda: self.set_language(shown[lst.curselection()[0]][2])))
         search.bind("<KeyRelease>", filt)
+        search.bind("<Return>", lambda _e: shown and self.set_language(shown[0][2]))
         self.root.after(100, search.focus_set)
 
     def _language_pack(self):
@@ -1009,7 +1020,7 @@ class App:
                 self.bg_progress(t("Translating the buttons into {lang}...", lang=L.own), None)
                 i18n.translate_ui(self.tr)
                 if i18n.lang() == code:
-                    self.ui(self.rebuild)
+                    self.ui(self._rebuild_when_idle)
             if self.cfg["speak"]:
                 self.tts._engine()
         except Exception as e:
@@ -1030,6 +1041,13 @@ class App:
         self.on_stop()
         self.rebuild()
         self.run_bg(self._language_pack)
+
+    def _rebuild_when_idle(self):
+        """Not while answering or listening: that would wipe the answer being written."""
+        if self.lock.locked() or self.recording:
+            self.root.after(1000, self._rebuild_when_idle)
+        else:
+            self.rebuild()
 
     def rebuild(self):
         """Every label again in the current language, keeping the chat, typed text and screenshot."""
