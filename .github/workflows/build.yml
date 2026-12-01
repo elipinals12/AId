@@ -16,10 +16,10 @@ jobs:
             file: dist/AId.exe
           - os: macos-14          # Apple Silicon, Metal build
             artifact: AId-macos
-            file: dist/AId.app
+            file: dist/AId-macos.zip
           - os: ubuntu-22.04      # older glibc = runs on more distros
             artifact: AId-linux
-            file: dist/AId
+            file: dist/AId-linux.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,12 +41,15 @@ jobs:
       - name: Zip mac app
         if: runner.os == 'macOS'
         run: cd dist && ditto -c -k --keepParent AId.app AId-macos.zip
+      - name: Tar linux binary (keeps the run permission)
+        if: runner.os == 'Linux'
+        run: cd dist && tar czf AId-linux.tar.gz AId
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ runner.os == 'macOS' && 'dist/AId-macos.zip' || matrix.file }}
+          path: ${{ matrix.file }}
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ runner.os == 'macOS' && 'dist/AId-macos.zip' || matrix.file }}
+          files: ${{ matrix.file }}

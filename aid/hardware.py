@@ -1,4 +1,4 @@
-"""Detect how much memory the machine can give to a model."""
+"""Detect how much memory the machine can give to a model, leaving headroom for normal use."""
 import platform
 import shutil
 import subprocess
@@ -11,12 +11,33 @@ import psutil
 class Hardware:
     ram_total_gb: float
     ram_free_gb: float
-    vram_free_gb: float  # usable GPU memory (NVIDIA VRAM, or ~70% of RAM on Apple Silicon)
+    gpu_gb: float      # usable GPU memory (NVIDIA free VRAM, or unified memory on Apple Silicon)
+    unified: bool      # Apple Silicon: GPU memory IS system RAM
     threads: int
 
+    @property
+    def headroom_gb(self) -> float:
+        # left free for OS, browser tabs, speech model: 4 GB or 25% of RAM, whichever is more
+        return max(4.0, self.ram_total_gb * 0.25)
+
+    @property
+    def ram_budget_gb(self) -> float:
+        return max(0.0, min(self.ram_free_gb, self.ram_total_gb - self.headroom_gb))
+
+    @property
+    def gpu_budget_gb(self) -> float:
+        if self.unified:  # shares RAM with everything else
+            return min(self.gpu_gb, self.ram_budget_gb)
+        return max(0.0, self.gpu_gb - 1.0)  # 1 GB VRAM margin for the desktop
+
     def describe(self) -> str:
-        gpu = f", GPU {self.vram_free_gb:.0f} GB" if self.vram_free_gb else ", no GPU"
-        return f"{self.ram_total_gb:.0f} GB RAM{gpu}"
+        if self.unified:
+            gpu = ", Apple GPU"
+        elif self.gpu_gb:
+            gpu = f", GPU {self.gpu_gb:.0f} GB"
+        else:
+            gpu = ", no GPU"
+        return f"{self.ram_total_gb:.0f} GB memory{gpu}, {self.threads} cores"
 
 
 def _nvidia_free_gb() -> float:
@@ -43,10 +64,12 @@ def _gpu_offload_supported() -> bool:
 def detect() -> Hardware:
     vm = psutil.virtual_memory()
     total, free = vm.total / 1e9, vm.available / 1e9
-    vram = 0.0
-    if platform.system() == "Darwin" and platform.machine() == "arm64":
-        vram = total * 0.70  # unified memory, Metal limit
+    unified = platform.system() == "Darwin" and platform.machine() == "arm64"
+    if unified:
+        gpu = total * 0.70  # Metal working-set limit
     elif _gpu_offload_supported():
-        vram = _nvidia_free_gb()
+        gpu = _nvidia_free_gb()
+    else:
+        gpu = 0.0
     threads = psutil.cpu_count(logical=False) or psutil.cpu_count() or 4
-    return Hardware(total, free, vram, threads)
+    return Hardware(total, free, gpu, unified, threads)

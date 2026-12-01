@@ -9,7 +9,7 @@ MAX_SIDE = 1568  # keep small text readable without exploding image tokens
 
 
 def capture_data_uri() -> str:
-    with mss.mss() as sct:
+    with (mss.MSS() if hasattr(mss, "MSS") else mss.mss()) as sct:
         shot = sct.grab(sct.monitors[1])
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     img.thumbnail((MAX_SIDE, MAX_SIDE))

@@ -1,5 +1,10 @@
-"""Build a single-file AId executable for the current OS: python build.py"""
+"""Build the AId app for the current OS: python build.py
+
+Windows: dist/AId.exe (one file)   Linux: dist/AId (one file)   macOS: dist/AId.app
+"""
 import platform
+import plistlib
+import subprocess
 
 import PyInstaller.__main__
 
@@ -7,7 +12,6 @@ system = platform.system()
 args = [
     "main.py",
     "--name=AId",
-    "--onefile",
     "--noconfirm",
     "--clean",
     # native libs + data files these packages load at runtime
@@ -15,13 +19,35 @@ args = [
     "--collect-all=faster_whisper",
     "--collect-all=ctranslate2",
     "--collect-all=sounddevice",
-    "--collect-submodules=pyttsx3",
+    "--collect-all=onnxruntime",
+    "--collect-all=kokoro_onnx",
+    "--collect-all=espeakng_loader",  # bundled espeak-ng lib + data for the voice's pronunciation
+    "--collect-all=phonemizer",
+    "--collect-all=language_tags",
+    "--collect-all=segments",
+    "--collect-all=csvw",
     "--hidden-import=llama_cpp.llama_chat_format",
     "--hidden-import=PIL._tkinter_finder",
 ]
+# macOS: .app bundle must be onedir (onefile .app is deprecated and slow to start)
+args.append("--onedir" if system == "Darwin" else "--onefile")
 if system != "Linux":
     args.append("--windowed")  # no console window on Win/Mac
 if system == "Darwin":
     args.append("--osx-bundle-identifier=org.aid.helper")
 
 PyInstaller.__main__.run(args)
+
+if system == "Darwin":
+    # without these keys macOS silently denies the mic / blocks automation
+    plist_path = "dist/AId.app/Contents/Info.plist"
+    with open(plist_path, "rb") as f:
+        plist = plistlib.load(f)
+    plist.update({
+        "NSMicrophoneUsageDescription": "AId listens when you press Talk.",
+        "NSAppleEventsUsageDescription": "AId types answers for you when you ask it to.",
+        "NSHighResolutionCapable": True,
+    })
+    with open(plist_path, "wb") as f:
+        plistlib.dump(plist, f)
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", "dist/AId.app"], check=True)  # ad-hoc re-sign
