@@ -1,10 +1,16 @@
 """Per-OS folders for settings and downloaded models."""
 import os
 import platform
+import sys
 from pathlib import Path
 
 SYSTEM = platform.system()
 HOME = Path.home()
+
+
+def asset(name: str) -> Path:
+    """File shipped next to main.py (or inside the PyInstaller bundle)."""
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / name
 
 
 def _base(kind: str) -> Path:

@@ -29,6 +29,10 @@ args = [
     "--collect-all=csvw",
     "--hidden-import=llama_cpp.llama_chat_format",
     "--hidden-import=PIL._tkinter_finder",
+    "--add-data=icon.png:.",
+    "--add-data=icon.ico:.",
+    # exe/app icon: .ico on Windows, PyInstaller converts the png to .icns on macOS (needs Pillow)
+    "--icon=" + ("icon.ico" if system == "Windows" else "icon.png"),
 ]
 # macOS: .app bundle must be onedir (onefile .app is deprecated and slow to start)
 args.append("--onedir" if system == "Darwin" else "--onefile")

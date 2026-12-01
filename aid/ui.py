@@ -10,6 +10,7 @@ import tkinter as tk
 import customtkinter as ctk
 
 from . import control, hardware, install
+from .paths import asset
 from .llm import LLM
 from .models import TIERS, auto_tier, fit
 from .settings import Settings
@@ -67,8 +68,9 @@ def work_area(root) -> tuple[int, int, int, int]:
 class App:
     def __init__(self):
         ctk.set_appearance_mode("dark")
-        self.root = ctk.CTk(fg_color=BG)
+        self.root = ctk.CTk(fg_color=BG, className="AId")  # Tk makes WM_CLASS "Aid" -> matches StartupWMClass in the Linux .desktop
         self.root.title("AId")
+        self._set_icon()
         self.root.attributes("-topmost", True)
         try:
             self.root.attributes("-alpha", ALPHA)
@@ -236,6 +238,17 @@ class App:
             b.configure(height=int(s * 1.9))
         self.root.after_idle(self._rewrap)
 
+    def _set_icon(self):
+        try:
+            if platform.system() == "Windows":
+                self.root.iconbitmap(str(asset("icon.ico")))  # also stops CTk swapping in its own icon
+            else:
+                img = tk.PhotoImage(file=str(asset("icon.png")))
+                self._icon = img.subsample(max(1, img.width() // 256))  # ~256px, keep a ref
+                self.root.iconphoto(True, self._icon)
+        except Exception:
+            pass
+
     def _screen_scale(self) -> float:
         """Windows/macOS: customtkinter follows the OS. Linux: it doesn't, so scale up hi-res screens."""
         if platform.system() != "Linux":
@@ -257,10 +270,24 @@ class App:
         frame = int((40 if platform.system() != "Darwin" else 28) * sc)  # title bar
         left = x if self.cfg["side"] == "left" else x + w - width
         self.docking = True
+        self._unsnap()
         tk.Tk.geometry(self.root, f"{width}x{h - frame}+{left}+{y}")  # exact pixels (skip ctk scaling)
         tk.Tk.minsize(self.root, int(360 * sc), int(480 * sc))
         self.flip_btn.configure(text="\u25b6" if self.cfg["side"] == "left" else "\u25c0")
         self.root.after(300, lambda: self._fit_frame(left, y, width, h))
+
+    def _unsnap(self):
+        """Snapped/tiled/maximized windows ignore move requests, so clear that state first."""
+        try:
+            if platform.system() == "Linux":
+                # Tk can't see a WM tile (zoomed reads 0), but toggling zoomed clears it
+                self.root.attributes("-zoomed", True)
+                self.root.update_idletasks()
+                self.root.attributes("-zoomed", False)
+            elif self.root.state() == "zoomed":  # Windows / macOS maximized
+                self.root.state("normal")
+        except Exception:
+            pass
 
     def _fit_frame(self, left, y, width, h):
         """Now that the window is shown, measure the real title bar and fit exactly into the work area."""

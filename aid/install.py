@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .paths import HOME, SYSTEM
+from .paths import HOME, SYSTEM, asset
 
 LOCK_PORT = 47653
 _lock = None
@@ -80,9 +80,12 @@ def _linux(exe: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe, dest)
     dest.chmod(0o755)
+    icon = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "AId" / "icon.png"
+    icon.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(asset("icon.png"), icon)
     entry = (
         "[Desktop Entry]\nType=Application\nName=AId\nComment=Simple computer helper\n"
-        f"Exec={dest}\nTerminal=false\nCategories=Utility;\n"
+        f"Exec={dest}\nIcon={icon}\nStartupWMClass=Aid\nTerminal=false\nCategories=Utility;\n"
     )
     apps = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "applications"
     apps.mkdir(parents=True, exist_ok=True)
