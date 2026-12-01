@@ -16,7 +16,7 @@ jobs:
         include:
           - os: windows-latest      # Windows 10/11 (also runs on Windows on ARM via emulation)
             file: dist/AId.exe
-          - os: macos-14            # Apple Silicon, Metal
+          - os: macos-15            # Apple Silicon, Metal
             file: dist/AId-macos.zip
           - os: macos-15-intel      # Intel Macs, CPU only
             file: dist/AId-macos-intel.zip

@@ -189,9 +189,9 @@ class LLM:
         self.model = None
         gc.collect()
 
-    def _fit_history(self, history: list[dict], image: bool = False) -> list[dict]:
-        """Keep as many recent turns as fit in the context window."""
-        budget = N_CTX - REPLY_RESERVE - (IMAGE_RESERVE if image else 0) - len(self._tok(system_prompt()))
+    def _fit_history(self, history: list[dict], image: bool = False, extra: int = 0) -> list[dict]:
+        """Keep as many recent turns as fit in the context window (extra: tokens of this turn's question)."""
+        budget = N_CTX - REPLY_RESERVE - (IMAGE_RESERVE if image else 0) - len(self._tok(system_prompt())) - extra
         out = []
         for msg in reversed(history):
             budget -= len(self._tok(msg["content"])) + 8
@@ -223,9 +223,9 @@ class LLM:
         finally:
             self.mutex.release()
 
-    def _prompt(self, history: list[dict]) -> str:
+    def _prompt(self, history: list[dict], extra: int = 0) -> str:
         prompt = f"<|im_start|>system\n{system_prompt()}<|im_end|>\n"
-        for m in self._fit_history(history):
+        for m in self._fit_history(history, extra=extra):
             prompt += f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n"
         return prompt
 
@@ -238,9 +238,10 @@ class LLM:
         if found:
             user_text += (f"\n\n{found}\n\n(Answer my question above from these search results, in plain words. "
                           f"Say which website it came from. Don't search again. If the results don't answer it, say so.)")
+        extra = len(self._tok(user_text)) + 50 if found else 0  # search results are big: make room
         with self.mutex:
             if image_uri:  # vision handler path
-                messages = [{"role": "system", "content": system_prompt()}, *self._fit_history(history, True),
+                messages = [{"role": "system", "content": system_prompt()}, *self._fit_history(history, True, extra),
                             {"role": "user", "content": [
                                 {"type": "image_url", "image_url": {"url": image_uri}},
                                 {"type": "text", "text": user_text + lang_hint()}]}]
@@ -248,7 +249,7 @@ class LLM:
                                                          max_tokens=REPLY_RESERVE, stop=STOP)
                 pick = lambda c: c["choices"][0]["delta"].get("content")
             else:  # plain text: cached prefix, fast
-                prompt = self._prompt(history) + f"<|im_start|>user\n{user_text}{lang_hint()}<|im_end|>\n<|im_start|>assistant\n"
+                prompt = self._prompt(history, extra) + f"<|im_start|>user\n{user_text}{lang_hint()}<|im_end|>\n<|im_start|>assistant\n"
                 stream = self.llm.create_completion(prompt, stream=True, temperature=0.3,
                                                     max_tokens=REPLY_RESERVE, stop=["<|im_end|>", "<|im_start|>", *STOP])
                 pick = lambda c: c["choices"][0].get("text")

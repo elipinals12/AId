@@ -1216,9 +1216,11 @@ class App:
         win.transient(self.root)
         win.minsize(400, 0)
         win.after(50, win.lift)
+        body = ctk.CTkScrollableFrame(win, fg_color=BG)  # scrolls on short screens / big text
+        body.pack(fill="both", expand=True)
 
-        ctk.CTkLabel(win, text=t("Language"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(16, 2), anchor="w")
-        self.lang_picker(win).pack(fill="x", padx=16, pady=(0, 6))
+        ctk.CTkLabel(body, text=t("Language"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(16, 2), anchor="w")
+        self.lang_picker(body).pack(fill="x", padx=16, pady=(0, 6))
 
         speak = ctk.BooleanVar(value=self.cfg["speak"])
 
@@ -1226,10 +1228,10 @@ class App:
             self.cfg.set("speak", speak.get())
             if speak.get():
                 self.warm_voice()
-        ctk.CTkSwitch(win, text=t("Read answers out loud"), variable=speak, font=self.f_body, text_color=TEXT,
+        ctk.CTkSwitch(body, text=t("Read answers out loud"), variable=speak, font=self.f_body, text_color=TEXT,
                       progress_color=GREEN, command=set_speak).pack(padx=16, pady=(12, 6), anchor="w")
 
-        row = ctk.CTkFrame(win, fg_color="transparent")
+        row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(2, 6))
         speed_lab = ctk.CTkLabel(row, font=self.f_body, text_color=TEXT, anchor="w")
         speed_lab.pack(side="left")
@@ -1252,23 +1254,23 @@ class App:
         def set_web():
             self.cfg.set("web", web.get())
             llm.web = web.get()
-        ctk.CTkSwitch(win, text=t("Search the web for up-to-date answers"), variable=web, font=self.f_body,
+        ctk.CTkSwitch(body, text=t("Search the web for up-to-date answers"), variable=web, font=self.f_body,
                       text_color=TEXT, progress_color=GREEN, command=set_web).pack(padx=16, pady=(6, 6), anchor="w")
 
-        ctk.CTkLabel(win, text=t("Text size"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(12, 2), anchor="w")
+        ctk.CTkLabel(body, text=t("Text size"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(12, 2), anchor="w")
         names = {t(n): n for n in SIZES}
 
         def set_size(shown):
             self.cfg.set("text_size", names[shown])
             self.apply_text_size()
-        size = ctk.CTkSegmentedButton(win, values=list(names), font=self.f_body, command=set_size,
+        size = ctk.CTkSegmentedButton(body, values=list(names), font=self.f_body, command=set_size,
                                       selected_color=BLUE, selected_hover_color=BLUE_HI)
         size.set(t(self.cfg["text_size"] if self.cfg["text_size"] in SIZES else "Normal"))
         size.pack(fill="x", padx=16, pady=(0, 6))
 
         # ----- advanced, folded away -----
-        adv = ctk.CTkFrame(win, fg_color=CARD, corner_radius=12)
-        adv_btn = ctk.CTkButton(win, text=t("Advanced") + "  ▸", font=self.f_small, fg_color="transparent",
+        adv = ctk.CTkFrame(body, fg_color=CARD, corner_radius=12)
+        adv_btn = ctk.CTkButton(body, text=t("Advanced") + "  ▸", font=self.f_small, fg_color="transparent",
                                 hover_color=GREY, text_color=MUTED, anchor="w", width=10)
         adv_btn.pack(padx=16, pady=6, anchor="w")
 
@@ -1277,8 +1279,9 @@ class App:
                 adv.pack_forget()
                 adv_btn.configure(text=t("Advanced") + "  ▸")
             else:
-                adv.pack(fill="x", padx=16, pady=(0, 8), before=close)
+                adv.pack(fill="x", padx=16, pady=(0, 8), after=adv_btn)
                 adv_btn.configure(text=t("Advanced") + "  ▾")
+            fit()
         adv_btn.configure(command=toggle)
 
         ctk.CTkLabel(adv, text=t("AI model"), font=self.f_small, text_color=MUTED).pack(padx=12, pady=(12, 0), anchor="w")
@@ -1306,7 +1309,15 @@ class App:
         adv.bind("<Configure>", lambda e: info._label.configure(wraplength=max(100, e.width - int(30 * self.scale))))
 
         close = self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44)
-        close.pack(fill="x", padx=16, pady=(8, 16))
+        close.pack(side="bottom", fill="x", padx=16, pady=(8, 16), before=body)  # always visible
+
+        def fit():  # as tall as the settings need, but never taller than the screen
+            win.update_idletasks()
+            room = self.root.winfo_screenheight() * 0.85 - close.winfo_reqheight() - 40
+            px = min(body.winfo_reqheight(), room)
+            k = ctk.ScalingTracker.get_widget_scaling(body)
+            body.configure(height=max(150, px / k), width=min(body.winfo_reqwidth() + 10, self.root.winfo_screenwidth() * 0.9) / k)
+        fit()
 
     def _info_text(self) -> str:
         cur = self.llm.model.name if self.llm and self.llm.model else t("loading...")

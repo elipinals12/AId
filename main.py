@@ -32,7 +32,10 @@ def main():
 
     if update.install_staged(os.environ.get("AID_RESUME", "")):  # downloaded last time: start the new version
         return
-    update.cleanup()
+    try:
+        update.cleanup()
+    except Exception:
+        pass  # old copy still closing (Windows locks it): removed next time
     from aid.ui import run
     run()
 
