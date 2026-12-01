@@ -79,7 +79,7 @@ class App:
         self.hw = hardware.detect()
         self.llm = None
         self.stt = STT(self.hw, self.set_status)
-        self.tts = TTS(self.set_status)
+        self.tts = TTS(self.bg_progress)  # voice download is background work
         self.history: list[dict] = []
         self.last_reply = ""
         self.lock = threading.Lock()  # held while loading or answering
@@ -90,6 +90,8 @@ class App:
         self.bubbles: list = []
         self.ai_label = None
         self.prewarm_job = None
+        self.bg = None      # (text, fraction) of background downloads, shown when idle
+        self.load_gen = 0   # bumps on every reload; stale background swaps are dropped
 
         self.f_body = ctk.CTkFont(family="Helvetica")
         self.f_big = ctk.CTkFont(family="Helvetica", weight="bold")
@@ -337,6 +339,8 @@ class App:
         self.cancel = True
         self.load_failed = False
         choice = self.cfg["model"]
+        self.load_gen += 1
+        gen = self.load_gen
 
         def work():
             with self.lock:
@@ -348,14 +352,15 @@ class App:
                     llm = LLM(self.hw, choice, self.set_status)
                     llm.load()
                     self.llm = llm
-                    self.set_status(self.ready_text())
+                    pass  # status shown once the lock is released (below)
                     llm.prewarm(self.history, "")  # system prompt + chat so far, ready before typing
                     self.stt.warm()
-                    if self.cfg["speak"]:
-                        self.warm_voice()
                 except Exception as e:
                     self.load_failed = True
                     self.set_status(f"Couldn't start ({e}). Check internet and disk space, then click here.")
+                    return
+            self.idle_status()
+            self.run_bg(lambda: self._prefetch(gen))
         self.set_status("Getting ready...", BUSY)
         self.run_bg(work)
 
@@ -374,10 +379,68 @@ class App:
             self.run_bg(lambda: llm.prewarm(hist, text))
 
     def warm_voice(self):
-        self.tts.warm(lambda: self.lock.locked() or self.set_status(self.ready_text()))
+        self.tts.warm(self.idle_status)
+
+    # ---------- background downloads: so nobody waits later ----------
+    def _prefetch(self, gen: int):
+        """One at a time: voice, the best model for this computer, then the 2 smallest.
+        When the best model lands, switch to it (when idle), keeping the conversation."""
+        from .download import fetch
+        from .models import TIERS, downloaded
+
+        if self.cfg["speak"]:
+            self.tts._engine()  # voice files
+        target = self.llm.target() if self.llm else None
+        wanted = [m for m in dict.fromkeys([target, *TIERS[:2]]) if m]
+        for m in wanted:
+            if gen != self.load_gen:
+                return
+            if downloaded(m):
+                continue
+            try:
+                fetch(m.repo, m.file, m.name, self.bg_progress)
+                fetch(m.repo, m.mmproj, m.name + " (eyes)", self.bg_progress)
+            except Exception:
+                continue  # no disk / offline: try again next launch
+            if m == target and self.llm and self.llm.model != target:
+                self._swap(gen)
+        self.bg = None
+        self.idle_status()
+
+    def _swap(self, gen: int):
+        while self.recording or self.lock.locked():  # never interrupt them
+            time.sleep(1)
+        with self.lock:
+            if gen != self.load_gen:
+                return
+            self.set_status("Switching to a smarter model... (one moment)", BUSY)
+            old = self.llm
+            self.llm = None
+            old.unload()
+            try:
+                llm = LLM(self.hw, self.cfg["model"], self.set_status)
+                llm.load()
+                self.llm = llm
+                llm.prewarm(self.history, "")
+            except Exception as e:
+                self.set_status(f"Couldn't switch models ({e})")
+                return
+        self.idle_status()
+
+    def bg_progress(self, text: str, frac=None):
+        self.bg = (text, frac if isinstance(frac, float) else None)
+        self.idle_status()
+
+    def idle_status(self):
+        """Ready line (+ background download progress), only when nothing else is going on."""
+        if self.llm and not self.lock.locked() and not self.recording:
+            self.set_status(self.ready_text(), self.bg[1] if self.bg else None)
 
     def ready_text(self) -> str:
-        return "Ready. Ask me anything." if self.llm else "Getting ready..."
+        if not self.llm:
+            return "Getting ready..."
+        base = f"Ready ({self.llm.model.label}). Ask me anything."
+        return base + (f"\nIn the background: {self.bg[0]}" if self.bg else "")
 
     # ---------- actions ----------
     def _take_input(self) -> str:
@@ -467,11 +530,12 @@ class App:
                 said = text + ("\n(I shared a screenshot of my screen.)" if uri else "")
                 self.history += [{"role": "user", "content": said}, {"role": "assistant", "content": reply}]
                 self.last_reply = control.visible(reply)
-            self.set_status(self.ready_text())
+            pass
         except Exception as e:
             self.set_status(f"Something went wrong: {e}")
         finally:
             self.lock.release()
+            self.idle_status()
 
     def on_talk(self):
         if not self.recording:

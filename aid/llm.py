@@ -11,7 +11,7 @@ from typing import Callable, Iterator, Optional
 
 from .download import fetch
 from .hardware import Hardware
-from .models import Model, plan
+from .models import Model, downloaded, plan
 
 OS_NAME = {"Windows": "Windows", "Darwin": "macOS", "Linux": "Linux"}.get(platform.system(), platform.system())
 
@@ -70,13 +70,21 @@ class LLM:
         self.ngl = 0
         self.mutex = threading.Lock()  # one llama.cpp call at a time (chat vs prewarm)
 
-    def load(self) -> None:
-        from llama_cpp import Llama
+    def target(self) -> Model:
+        """The model we'd ideally run (auto pick or the user's choice)."""
+        return plan(self.hw, self.choice)[0][0]
 
-        last_err = None
+    def load(self) -> None:
+        """Start fast: best model already on disk; if none, the smallest (quickest to download).
+        The UI fetches the target in the background and swaps it in later."""
+        from llama_cpp import Llama
         from llama_cpp.llama_chat_format import Qwen25VLChatHandler
 
-        for model, ngl in plan(self.hw, self.choice):
+        options = plan(self.hw, self.choice)  # best first
+        ready = [o for o in options if downloaded(o[0])]
+        order = ready or [options[-1]]
+        last_err = None
+        for model, ngl in order + [o for o in reversed(options) if o not in order]:
             try:
                 path = fetch(model.repo, model.file, model.name, self.status)
                 proj = fetch(model.repo, model.mmproj, model.name + " (eyes)", self.status)

@@ -42,6 +42,12 @@ BY_KEY = {t.key: t for t in TIERS}
 CPU_MAX = "medium"  # on CPU only, bigger is painfully slow to read along with
 
 
+def downloaded(m: Model) -> bool:
+    from .download import cached
+
+    return cached(m.repo, m.file) and cached(m.repo, m.mmproj)
+
+
 def fit(hw: Hardware, m: Model) -> Optional[int]:
     """n_gpu_layers if it fits (-1 = all on GPU, 0 = CPU), else None."""
     if m.need_gb <= hw.gpu_budget_gb:
