@@ -53,7 +53,7 @@ A free AI helper for people who find computers hard. It sits on one side of the 
 | **Send** / **Talk** | Ask by typing or speaking. Talk sends by itself after 5 s of quiet. |
 | **Show my screen** | Screenshot goes with your next question (saved in `Pictures/AId`). |
 | **Yes, do it** | Appears when AId offers to type text or press keys. For typing you get 5 s to click the right box. Nothing happens without it. |
-| **Type it for me** | Offers again the last text AId proposed to type. |
+| **Type it** | Offers again the last text AId proposed to type. |
 | **Stop** | Stops the answer and the voice. |
 | **New chat** / **Chats** | Start fresh / reopen any earlier chat (screenshots kept, click to enlarge) and keep going. |
 | **◀ ▶** | Flip sides. Drag the edge to resize. |

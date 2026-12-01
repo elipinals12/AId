@@ -24,19 +24,63 @@ from .tts import TTS
 SENTENCE_END = re.compile(r"[.!?:;](?=\s)|\n")  # where a streamed English answer can be translated
 SILENCE_SEND = 5.0  # seconds of quiet that ends a Talk turn
 TYPE_WAIT = 5       # seconds to click into the right box before AId types
-SIZES = {"Small": 15, "Normal": 18, "Large": 22, "Extra large": 27}  # body text, before screen scaling
+SIZES = {"Small": 13, "Normal": 15, "Large": 19, "Extra large": 24}  # body text, before screen scaling
 ALPHA = 0.95          # slight see-through
 
-BG, CARD, FIELD = "#16171b", "#202228", "#2a2d35"
-TEXT, MUTED = "#e8e9ed", "#8b8f9a"
-AI_BUBBLE, USER_BUBBLE = "#b3343a", "#050506"  # AI red on the left, you black on the right
-GREEN, GREEN_HI = "#22a559", "#1c8a4a"
-RED, RED_HI = "#d64545", "#b33838"
-BLUE, BLUE_HI = "#3b7ddd", "#3168ba"
-GREY, GREY_HI = "#30333b", "#3a3e48"
+# soft dark palette: ink purples, dusk blues, a little wine red
+BG, CARD, FIELD = "#15141c", "#1e1c28", "#29263a"
+TEXT, MUTED = "#ece9f4", "#9d98ae"
+AI_BUBBLE, USER_BUBBLE = "#4e2a40", "#262a4d"  # AI wine on the left, you indigo on the right
+GREEN, GREEN_HI = "#2f7a5c", "#38906c"      # only "Yes, do it" (the AI calls it the green button)
+PURPLE, PURPLE_HI = "#5e4890", "#6d56a4"    # Talk, switches
+RED, RED_HI = "#8e3a4f", "#a3455c"
+BLUE, BLUE_HI = "#34508c", "#3e5ea2"
+GREY, GREY_HI = "#2d2a3d", "#3a3650"
+BORDER = "#4b4664"  # thin edge on every button
+RADIUS = 16
 WELCOME = ("Hi! I'm AId.\nType a question below, or press Talk and say it.\n"
            "Press \"Show my screen\" and I can see what you see.")
 BUSY = "busy"  # progress value: animated bar, no percentage
+
+
+def _optical_center(b):
+    """Tk centres the ascent+descent box, so capitals sit high (Nimbus Sans/Helvetica: ~0.13em).
+    Pad the label so capitals are centred. Measured on the label's real font: CustomTkinter scales
+    fonts for the screen, so the CTkFont object itself has the wrong size on high-DPI screens."""
+    lab = getattr(b, "_text_label", None)
+    if lab is None:
+        return
+    try:
+        f = lab.cget("font")
+        tkc = lab.tk.call
+        a, d = int(tkc("font", "metrics", f, "-ascent")), int(tkc("font", "metrics", f, "-descent"))
+        size = int(tkc("font", "actual", f, "-size"))
+        px = -size if size < 0 else size * lab.winfo_fpixels("1p")
+        shift = round(a - d - 0.71 * px)  # 0.71: cap height of common sans fonts
+        lab.grid_configure(pady=(max(0, -shift), max(0, shift)))
+    except Exception:
+        pass
+
+
+def _patch_buttons():
+    for cls in (ctk.CTkButton, ctk.CTkOptionMenu):
+        for name in ("_create_grid", "_update_font"):  # every layout or font change re-centres
+            orig = getattr(cls, name)
+
+            def patched(self, *a, _orig=orig, **k):
+                _orig(self, *a, **k)
+                _optical_center(self)
+            setattr(cls, name, patched)
+    th = ctk.ThemeManager.theme
+    th["CTkButton"]["corner_radius"] = RADIUS
+    th["CTkSegmentedButton"].update(corner_radius=RADIUS, fg_color=[FIELD] * 2, unselected_color=[FIELD] * 2,
+                                    unselected_hover_color=[GREY_HI] * 2, selected_color=[BLUE] * 2,
+                                    selected_hover_color=[BLUE_HI] * 2)
+    th["CTkSwitch"].update(progress_color=[PURPLE] * 2)
+    th["CTkSlider"].update(button_color=[PURPLE] * 2, button_hover_color=[PURPLE_HI] * 2, progress_color=[PURPLE] * 2)
+
+
+_patch_buttons()
 
 
 def clamp(v, lo, hi):
@@ -103,7 +147,7 @@ class App:
                 pass
         self.last_active = time.monotonic()
         self.chat_list = None          # the "Chats" panel, when open
-        self.last_typing = None        # the AI's latest [TYPE: ...] offer, for "Type it for me"
+        self.last_typing = None        # the AI's latest [TYPE: ...] offer, for "Type it"
         self.lock = threading.Lock()  # held while loading or answering
         self.cancel = False
         self.recording = False
@@ -137,24 +181,10 @@ class App:
     # ---------- layout ----------
     def btn(self, parent, text, cmd, color=GREY, hover=GREY_HI, font=None, **kw):
         b = ctk.CTkButton(parent, text=text, command=cmd, fg_color=color, hover_color=hover,
-                          text_color=TEXT, font=font or self.f_big, corner_radius=12, **kw)
+                          text_color=TEXT, font=font or self.f_big, corner_radius=RADIUS,
+                          border_width=1, border_color=BORDER, **kw)
         self.buttons = [x for x in getattr(self, "buttons", []) if x.winfo_exists()] + [b]
-        self._center_text(b)
         return b
-
-    @staticmethod
-    def _center_text(b):
-        """Tk centres ascent+descent, so text without descenders sits ~0.12em high.
-        Nudge the label down so capital letters are optically centred (top pad 2x = shift 1x in the grid)."""
-        lab = getattr(b, "_text_label", None)
-        if lab is None:
-            return
-        f = b.cget("font")
-        m = f.metrics()
-        em = abs(tkfont.Font.cget(f, "size"))  # real pixels (CTkFont.cget returns its unscaled size)
-        cap = 0.71 * em                         # cap height of typical sans fonts (Helvetica/Arial/Segoe)
-        shift = round(m["ascent"] - m["descent"] - cap)  # >0: caps sit low -> pad below; <0: sit high -> pad above
-        lab.grid_configure(pady=(max(0, -shift), max(0, shift)))
 
     def _wrap(self, b):
         """Buttons whose width comes from the layout: wrap long text (big text size, narrow window,
@@ -204,23 +234,23 @@ class App:
         row2 = ctk.CTkFrame(bottom, fg_color="transparent")
         row2.pack(side="bottom", fill="x", pady=(8, 0))
         row2.grid_columnconfigure((0, 1), weight=1, uniform="b")
-        self.type_btn = self._wrap(self.btn(row2, t("Type it for me"), self.on_type))
+        self.type_btn = self._wrap(self.btn(row2, t("Type it"), self.on_type))
         self.type_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.stop_btn = self._wrap(self.btn(row2, t("Stop"), self.on_stop))
         self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.talk_btn = self._wrap(self.btn(bottom, t("Talk"), self.on_talk, GREEN, GREEN_HI))
+        self.talk_btn = self._wrap(self.btn(bottom, t("Talk"), self.on_talk, PURPLE, PURPLE_HI))
         self.talk_btn.pack(side="bottom", fill="x", pady=(8, 0))
 
         self.screen_btn = self._wrap(self.btn(bottom, t("Show my screen"), self.on_screen, BLUE, BLUE_HI))
         self.screen_btn.pack(side="bottom", fill="x", pady=(8, 0))
 
         # multi-line input that wraps; Enter sends, Shift+Enter = new line
-        row = ctk.CTkFrame(bottom, fg_color=FIELD, corner_radius=12)
+        row = ctk.CTkFrame(bottom, fg_color=FIELD, corner_radius=RADIUS)
         row.pack(side="bottom", fill="x")
         self.btn(row, t("Send"), self.on_send, BLUE, BLUE_HI, width=90).pack(side="right", fill="y", padx=6, pady=6)
         self.entry = ctk.CTkTextbox(row, font=self.f_body, wrap="word", fg_color=FIELD, text_color=TEXT,
-                                    border_width=0, corner_radius=12)
+                                    border_width=0, corner_radius=RADIUS)
         self.entry.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
         self.entry.bind("<Return>", self._enter)
         self.entry.bind("<KP_Enter>", self._enter)
@@ -232,7 +262,7 @@ class App:
         self.entry._textbox.bind("<Configure>", lambda _e: self.root.after_idle(self._grow_entry), add="+")
 
         # "screen added" chip above the input, shown while a screenshot is waiting to be sent
-        self.chip = ctk.CTkFrame(bottom, fg_color=FIELD, corner_radius=12)
+        self.chip = ctk.CTkFrame(bottom, fg_color=FIELD, corner_radius=RADIUS)
         self.chip_img = ctk.CTkLabel(self.chip, text="")
         self.chip_img.pack(side="left", padx=8, pady=6)
         self.chip_text = ctk.CTkLabel(self.chip, text=t("Screen added. Now ask about it."), font=self.f_small,
@@ -391,16 +421,13 @@ class App:
     def apply_text_size(self):
         s = SIZES.get(self.cfg["text_size"], SIZES["Normal"])
         self.f_body.configure(size=s)
-        self.f_big.configure(size=s + 4)
-        self.f_small.configure(size=max(15, s - 4))
+        self.f_big.configure(size=s + 3)
+        self.f_small.configure(size=max(12, s - 2))
         self.entry_lines = 0  # force a re-measure with the new font
         self.root.after_idle(self._grow_entry)
         self.talk_btn.configure(height=int(s * 2.4))
         for b in (self.type_btn, self.stop_btn, self.screen_btn):
             b.configure(height=int(s * 1.9))
-        for b in getattr(self, "buttons", []):
-            if b.winfo_exists():
-                self._center_text(b)
         self.root.after_idle(self._rewrap)
 
     def _set_icon(self):
@@ -899,7 +926,7 @@ class App:
             self.root.after(200, self._watch_silence)
         else:
             self.recording = False
-            self.talk_btn.configure(text=t("Talk"), fg_color=GREEN, hover_color=GREEN_HI)
+            self.talk_btn.configure(text=t("Talk"), fg_color=PURPLE, hover_color=PURPLE_HI)
             self.set_status(t("Understanding you..."), BUSY)
             self.run_bg(self._transcribe)
 
@@ -1050,7 +1077,7 @@ class App:
             ctk.CTkLabel(panel, text=t("No saved chats yet."), font=self.f_body, text_color=MUTED).pack(pady=16)
         labels = []
         for c in saved:
-            row = ctk.CTkFrame(panel, fg_color=FIELD, corner_radius=12)
+            row = ctk.CTkFrame(panel, fg_color=FIELD, corner_radius=RADIUS)
             row.pack(fill="x", pady=4, padx=4)
             fmt = "%m/%d/%Y  %I:%M %p" if i18n.lang() == "en" else "%d/%m/%Y  %H:%M"
             shots = sum(1 for m in c.messages if m.get("image"))
@@ -1248,7 +1275,7 @@ class App:
             if speak.get():
                 self.warm_voice()
         ctk.CTkSwitch(body, text=t("Read answers out loud"), variable=speak, font=self.f_body, text_color=TEXT,
-                      progress_color=GREEN, command=set_speak).pack(padx=16, pady=(12, 6), anchor="w")
+                      command=set_speak).pack(padx=16, pady=(12, 6), anchor="w")
 
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(2, 6))
@@ -1264,7 +1291,7 @@ class App:
                 self.cfg.set("voice_speed", v)
                 tts.SPEED = v
         slider = ctk.CTkSlider(row, from_=0.25, to=3.0, number_of_steps=11, command=set_speed,
-                               button_color=BLUE, button_hover_color=BLUE_HI, progress_color=BLUE)
+                               button_color=PURPLE, button_hover_color=PURPLE_HI, progress_color=PURPLE)
         slider.set(self.cfg["voice_speed"])
         slider.pack(side="left", fill="x", expand=True, padx=(10, 0))
 
@@ -1274,7 +1301,7 @@ class App:
             self.cfg.set("web", web.get())
             llm.web = web.get()
         ctk.CTkSwitch(body, text=t("Search the web for up-to-date answers"), variable=web, font=self.f_body,
-                      text_color=TEXT, progress_color=GREEN, command=set_web).pack(padx=16, pady=(6, 6), anchor="w")
+                      text_color=TEXT, command=set_web).pack(padx=16, pady=(6, 6), anchor="w")
 
         ctk.CTkLabel(body, text=t("Text size"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(12, 2), anchor="w")
         names = {t(n): n for n in SIZES}
@@ -1288,7 +1315,7 @@ class App:
         size.pack(fill="x", padx=16, pady=(0, 6))
 
         # ----- advanced, folded away -----
-        adv = ctk.CTkFrame(body, fg_color=CARD, corner_radius=12)
+        adv = ctk.CTkFrame(body, fg_color=CARD, corner_radius=RADIUS)
         adv_btn = ctk.CTkButton(body, text=t("Advanced") + "  ▸", font=self.f_small, fg_color="transparent",
                                 hover_color=GREY, text_color=MUTED, anchor="w", width=10)
         adv_btn.pack(padx=16, pady=6, anchor="w")
