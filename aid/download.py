@@ -7,6 +7,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from .i18n import t
 from .paths import models_dir
 
 CHUNK = 1 << 20
@@ -68,9 +69,10 @@ def _download(url: str, dest: Path, label: str, status: Callable) -> Path:
                 if now - shown >= 0.5:
                     shown = now
                     frac = done / total if total else 0.0
-                    eta = f", about {_eta((total - done) / speed)} left" if speed and total else ""
-                    size = f"{done / 1e9:.1f} of {total / 1e9:.1f} GB" if total else f"{done / 1e9:.1f} GB"
-                    status(f"Getting {label} (first time only): {int(frac * 100)}%, {size}{eta}", frac)
+                    eta = t(", about {eta} left", eta=_eta((total - done) / speed)) if speed and total else ""
+                    size = t("{a:.1f} of {b:.1f} GB", a=done / 1e9, b=total / 1e9) if total else f"{done / 1e9:.1f} GB"
+                    status(t("Getting {label} (first time only): {pct}%, {size}{eta}", label=label, pct=int(frac * 100),
+                             size=size, eta=eta), frac)
     if total and part.stat().st_size != total:  # truncated or doubled: throw away, retry next time
         part.unlink()
         raise RuntimeError(f"download of {label} was damaged")

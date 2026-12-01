@@ -2,7 +2,8 @@
 
 Streaming: while you talk, every pause (~0.5 s) closes a chunk that is transcribed right away in the
 background, and the words appear as you go. Pressing Done only has to finish the last few words.
-Speed: model preloaded, greedy decoding, no timestamps, language detected once and reused.
+Speed: model preloaded, greedy decoding, no timestamps. Language comes from the setting: guessing it
+from a 1-second chunk often picks the wrong one.
 """
 import queue
 import threading
@@ -11,6 +12,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from . import i18n
 from .hardware import Hardware
 from .models import whisper_size
 
@@ -37,16 +39,16 @@ class STT:
                 from faster_whisper import WhisperModel
 
                 if show:
-                    self.status("Getting speech ready (first time only)...", "busy")
+                    self.status(i18n.t("Getting speech ready (first time only)..."), "busy")
                 self.model = WhisperModel(whisper_size(self.hw), device="cpu", compute_type="int8",
                                           cpu_threads=self.hw.threads)
                 list(self.model.transcribe(np.zeros(RATE, np.float32), language="en")[0])  # warm up kernels
             return self.model
 
     def _transcribe(self, audio: np.ndarray) -> str:
-        segments, info = self._load().transcribe(
+        segments, _info = self._load().transcribe(
             audio,
-            language=self.lang,                # None on first chunk -> detected, then reused
+            language=self.lang,
             beam_size=1,
             condition_on_previous_text=False,
             without_timestamps=True,
@@ -54,17 +56,14 @@ class STT:
             vad_parameters={"min_silence_duration_ms": 300},
             initial_prompt=self.text or None,  # previous words keep spelling/context consistent
         )
-        text = " ".join(s.text.strip() for s in segments).strip()
-        if self.lang is None and text:
-            self.lang = info.language
-        return text
+        return " ".join(s.text.strip() for s in segments).strip()
 
     def start(self, on_text: Optional[Callable[[str], None]] = None) -> None:
         """Start listening. on_text(full_text_so_far) is called as chunks finish."""
         import sounddevice as sd
 
         self.on_text = on_text or (lambda _t: None)
-        self.lang, self.text = None, ""
+        self.lang, self.text = i18n.cur().whisper, ""
         self.chunk: list = []
         self.quiet, self.voiced = 0, False
         self.noise = 0.004

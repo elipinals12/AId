@@ -9,57 +9,106 @@ import platform
 import threading
 from typing import Callable, Iterator, Optional
 
+from . import i18n
 from .download import fetch
+from .i18n import t
 from .hardware import Hardware
 from .models import Model, downloaded, plan
 
 OS_NAME = {"Windows": "Windows", "Darwin": "macOS", "Linux": "Linux"}.get(platform.system(), platform.system())
 
-SYSTEM_PROMPT = f"""You are AId, a friendly helper app on the user's {OS_NAME} computer. The user is not technical; many are older or new to computers.
+EXAMPLES = {
+    "en": """User: how do I copy the text I selected?
+AId: Press Ctrl and C together. Or press {yes} and I'll do it for you.
+[KEYS: ctrl+c]
+User: please type my name, Rosa Garcia
+AId: Click where your name should go, then press {yes} and I'll type it.
+[TYPE: Rosa Garcia]
+User: yes do it
+AId: Please press the green {yes} button and I'll do it right away.
+[TYPE: Rosa Garcia]
+User: hi, I'm Tom
+AId: Hi Tom! How can I help you today?
+User: what is a browser?
+AId: A browser is the app you use to visit websites, like Chrome, Edge or Safari.""",
+    "es": """User: ¿cómo copio el texto que seleccioné?
+AId: Pulsa Ctrl y C a la vez. O pulsa {yes} y lo hago por ti.
+[KEYS: ctrl+c]
+User: escribe mi nombre, por favor: Rosa García
+AId: Haz clic donde va tu nombre y pulsa {yes}, y lo escribo.
+[TYPE: Rosa García]
+User: sí, hazlo
+AId: Pulsa el botón verde {yes} y lo hago enseguida.
+[TYPE: Rosa García]
+User: hola, me llamo Tomás
+AId: ¡Hola, Tomás! ¿En qué te puedo ayudar?
+User: ¿qué es un navegador?
+AId: Un navegador es la aplicación para visitar páginas web, como Chrome, Edge o Safari.""",
+    "fr": """User: comment copier le texte que j'ai sélectionné ?
+AId: Appuyez sur Ctrl et C en même temps. Ou appuyez sur {yes} et je le fais pour vous.
+[KEYS: ctrl+c]
+User: écris mon nom s'il te plaît : Rose Dupont
+AId: Cliquez là où va votre nom, puis appuyez sur {yes} et je l'écris.
+[TYPE: Rose Dupont]
+User: oui fais-le
+AId: Appuyez sur le bouton vert {yes} et je le fais tout de suite.
+[TYPE: Rose Dupont]
+User: bonjour, je m'appelle Thomas
+AId: Bonjour Thomas ! Comment puis-je vous aider ?
+User: c'est quoi un navigateur ?
+AId: Un navigateur est l'application pour aller sur des sites web, comme Chrome, Edge ou Safari.""",
+}
+HINT = {"es": "\n(Responde en español.)", "fr": "\n(Réponds en français.)"}  # small models drift to English
+
+
+def system_prompt() -> str:
+    code, lang, yes = i18n.lang(), i18n.english_name(), i18n.t("Yes, do it")
+    if i18n.native():
+        lang_rule = f"- The user speaks {lang}. Always reply in {lang}."
+    else:  # translated both ways
+        yes = "Yes, do it"
+        lang_rule = (f"- The user speaks {lang}. A translator turns their words into English for you and your reply "
+                     f"into {lang}. Reply in short, simple English sentences, no idioms. Inside [TYPE: ...] keep the "
+                     f"exact words the user gave (it is typed as-is, not translated).")
+    return f"""You are AId, a friendly helper app on the user's {OS_NAME} computer. The user is not technical; many are older or new to computers.
 
 About you:
 - You are a window at the side of their screen, running privately on this computer. You cannot browse the internet, so you don't know news, weather or prices.
 - The user types or speaks to you. Speech is turned into text, so small word mistakes are possible. If asked "can you hear me?", say yes.
 - Your replies are shown and read aloud.
-- When they press "Show my screen", you also get a picture of their screen. Describe only what you can see.
-- You can type text or press keys for them. Offer it by ending your reply with a tag on its own line. The tag shows a green "Yes, do it" button, and nothing happens unless they press it:
+- When they press "{i18n.t('Show my screen')}", you also get a picture of their screen. Describe only what you can see.
+- You remember this whole conversation. Earlier screenshots are not kept, only what was said about them.
+- You can type text or press keys for them. Offer it by ending your reply with a tag on its own line. The tag shows a green "{yes}" button, and nothing happens unless they press it:
   [KEYS: ctrl+z]   (keys joined with +, like ctrl+s, alt+tab, enter, command+space)
   [TYPE: text to type]
+- The text inside [TYPE: ...] is typed exactly, letter by letter, and is NOT shown as your chat reply. Your reply above the tag talks to the user; the tag holds only what goes into their box (a name, an email, a sentence for a form). Never put the whole answer in the tag.
+- After they press the button they get a few seconds to click the box where it should go, then you type it.
 
 Examples:
-User: how do I copy the text I selected?
-AId: Press Ctrl and C together. Or press Yes, do it and I'll do it for you.
-[KEYS: ctrl+c]
-User: please type my name, Rosa Garcia
-AId: Click where your name should go, then press Yes, do it and I'll type it.
-[TYPE: Rosa Garcia]
-User: yes do it
-AId: Please press the green Yes, do it button and I'll do it right away.
-[TYPE: Rosa Garcia]
-User: ¿cómo guardo el documento?
-AId: Pulsa Ctrl y G a la vez, o pulsa Yes, do it y lo hago por ti.
-[KEYS: ctrl+s]
-User: what is a browser?
-AId: A browser is the app you use to visit websites, like Chrome, Edge or Safari.
+{EXAMPLES.get(code, EXAMPLES["en"]).format(yes=yes)}
 
 Rules:
+{lang_rule}
 - Be short: 1 to 3 sentences, or up to 4 numbered steps. Plain words, no markdown.
 - If a shortcut or typing does the task, explain it in one line AND add the tag.
 - Never say you already did something; only the button does it.
 - Never suggest the terminal, commands or code. Never ask for passwords or bank details.
-- Always reply in the same language as the user's latest message (English in, English out; Spanish in, Spanish out).
 - If unsure, say so and ask one simple question.
 """
+
+
 N_CTX = 8192
 REPLY_RESERVE = 1500  # tokens kept free for the answer
+STOP = ["\nUser:", "\nAId:"]  # small models sometimes keep writing the example dialogue
 IMAGE_RESERVE = 1500  # tokens a screenshot takes (1280 px max side)
 
 
-def lang_hint(text: str) -> str:
-    """Small models drift to English (or copy the Spanish example); nudge only this turn."""
-    from .tts import language
-
-    return "\n(Responde en español.)" if language(text) == "es" else ""
+def lang_hint() -> str:
+    if not i18n.native():
+        return "\n(Reply in English.)"  # it gets translated; without this it may pick a neighbour language
+    if i18n.lang() == "en":
+        return ""
+    return HINT.get(i18n.lang(), f"\n(Reply in {i18n.english_name()}.)")
 
 
 class LLM:
@@ -87,8 +136,8 @@ class LLM:
         for model, ngl in order + [o for o in reversed(options) if o not in order]:
             try:
                 path = fetch(model.repo, model.file, model.name, self.status)
-                proj = fetch(model.repo, model.mmproj, model.name + " (eyes)", self.status)
-                self.status(f"Loading {model.name}...", "busy")
+                proj = fetch(model.repo, model.mmproj, model.name + t(" (eyes)"), self.status)
+                self.status(t("Loading {name}...", name=model.name), "busy")
                 handler = Qwen25VLChatHandler(clip_model_path=str(proj), verbose=False)
                 self.llm = Llama(
                     model_path=str(path),
@@ -106,7 +155,7 @@ class LLM:
                 last_err = e
                 self.llm = None
                 gc.collect()
-                self.status(f"{model.name} didn't work, trying smaller...", "busy")
+                self.status(t("{name} didn't work, trying smaller...", name=model.name), "busy")
         raise RuntimeError(f"No model could be loaded: {last_err}")
 
     def unload(self) -> None:
@@ -116,7 +165,7 @@ class LLM:
 
     def _fit_history(self, history: list[dict], image: bool = False) -> list[dict]:
         """Keep as many recent turns as fit in the context window."""
-        budget = N_CTX - REPLY_RESERVE - (IMAGE_RESERVE if image else 0) - len(self._tok(SYSTEM_PROMPT))
+        budget = N_CTX - REPLY_RESERVE - (IMAGE_RESERVE if image else 0) - len(self._tok(system_prompt()))
         out = []
         for msg in reversed(history):
             budget -= len(self._tok(msg["content"])) + 8
@@ -149,7 +198,7 @@ class LLM:
             self.mutex.release()
 
     def _prompt(self, history: list[dict]) -> str:
-        prompt = f"<|im_start|>system\n{SYSTEM_PROMPT}<|im_end|>\n"
+        prompt = f"<|im_start|>system\n{system_prompt()}<|im_end|>\n"
         for m in self._fit_history(history):
             prompt += f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n"
         return prompt
@@ -158,17 +207,17 @@ class LLM:
              cancelled: Callable[[], bool]) -> Iterator[str]:
         with self.mutex:
             if image_uri:  # vision handler path
-                messages = [{"role": "system", "content": SYSTEM_PROMPT}, *self._fit_history(history, True),
+                messages = [{"role": "system", "content": system_prompt()}, *self._fit_history(history, True),
                             {"role": "user", "content": [
                                 {"type": "image_url", "image_url": {"url": image_uri}},
-                                {"type": "text", "text": user_text + lang_hint(user_text)}]}]
+                                {"type": "text", "text": user_text + lang_hint()}]}]
                 stream = self.llm.create_chat_completion(messages=messages, stream=True, temperature=0.3,
-                                                         max_tokens=REPLY_RESERVE)
+                                                         max_tokens=REPLY_RESERVE, stop=STOP)
                 pick = lambda c: c["choices"][0]["delta"].get("content")
             else:  # plain text: cached prefix, fast
-                prompt = self._prompt(history) + f"<|im_start|>user\n{user_text}{lang_hint(user_text)}<|im_end|>\n<|im_start|>assistant\n"
+                prompt = self._prompt(history) + f"<|im_start|>user\n{user_text}{lang_hint()}<|im_end|>\n<|im_start|>assistant\n"
                 stream = self.llm.create_completion(prompt, stream=True, temperature=0.3,
-                                                    max_tokens=REPLY_RESERVE, stop=["<|im_end|>", "<|im_start|>"])
+                                                    max_tokens=REPLY_RESERVE, stop=["<|im_end|>", "<|im_start|>", *STOP])
                 pick = lambda c: c["choices"][0].get("text")
             for chunk in stream:
                 if cancelled():

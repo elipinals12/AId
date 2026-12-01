@@ -8,6 +8,8 @@ import platform
 import re
 from dataclasses import dataclass
 
+from .i18n import t
+
 MAC = platform.system() == "Darwin"
 TAG = re.compile(r"\[(TYPE|KEYS):\s*(.*?)\]", re.S)
 PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?)?(:[^\]]*)?$")  # tag still being written
@@ -37,8 +39,8 @@ class Action:
     def describe(self) -> str:
         if self.kind == "type":
             v = self.value if len(self.value) <= 80 else self.value[:77] + "..."
-            return f'Type "{v}"'
-        return "Press " + " + ".join(NICE.get(k, k.upper() if len(k) == 1 else k.title()) for k in self.value)
+            return t('Type "{v}"', v=v)
+        return t("Press {keys}", keys=" + ".join(NICE.get(k, k.upper() if len(k) == 1 else k.title()) for k in self.value))
 
 
 def parse_keys(combo: str):
@@ -51,13 +53,20 @@ def parse_keys(combo: str):
     return keys or None
 
 
-ASKED_TO_TYPE = re.compile(r"\b(type|typ|write|enter|fill|put|paste|spell|escrib\w*|tecle\w*|pon\w*|ingres\w*)\b", re.I)
+ASKED_TO_TYPE = re.compile(r"\b(type|typ|write|enter|fill|put|paste|spell"           # en
+                           r"|escrib\w*|tecle\w*|pon\w*|ingres\w*|rellen\w*"             # es
+                           r"|[ée]cri\w*|tape\w*|saisi\w*|mets|mettre|rempli\w*"          # fr
+                           r"|schreib\w*|tipp\w*|eingeb\w*|ausfüll\w*"                    # de
+                           r"|escrev\w*|digit\w*|preench\w*|scriv\w*|inser\w*"            # pt, it
+                           r"|schrijf\w*|invul\w*)\b", re.I)                               # nl
+TYPE_WORDS_FOR = {"en", "es", "fr", "de", "pt", "it", "nl"}  # other languages: not checked (the card still asks)
 
 
-def parse(reply: str, user_text: str = "") -> list[Action]:
-    """Actions from the reply. Typing is only offered if the user asked for something to be typed."""
+def parse(reply: str, user_text: str = "", strict: bool = True) -> list[Action]:
+    """Actions from the reply. Typing is only offered if the user asked for something to be typed
+    (checked when strict and we know the words for 'type' in their language)."""
     out = []
-    may_type = bool(ASKED_TO_TYPE.search(user_text)) or not user_text
+    may_type = not strict or not user_text or bool(ASKED_TO_TYPE.search(user_text))
     for kind, val in TAG.findall(reply):
         val = val.strip()
         if kind == "TYPE" and val and len(val) <= 2000 and may_type:

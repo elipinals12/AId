@@ -1,4 +1,5 @@
-"""Read answers aloud with a natural local neural voice (Kokoro, English + Spanish).
+"""Read answers aloud with a natural local voice, best available per language:
+Kokoro (en, es, fr, it, pt) -> Piper (~60 languages, one ~60 MB voice each) -> the computer's own voice.
 
 Streaming: text is fed in as the AI writes it; each finished sentence is voiced right away
 (next sentence is synthesized while the current one plays). Voice files (~350 MB) download once.
@@ -11,26 +12,13 @@ import subprocess
 import threading
 from typing import Callable
 
+from . import i18n
 from .paths import SYSTEM
 
 KOKORO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
-VOICES = {"en": ("af_heart", "en-us"), "es": ("ef_dora", "es")}  # (voice, language)
 SPEED = 1.0
 
-_ES = set("el la los las de que y en un una es por para con no se lo le su al del como más pero sus "
-          "este esta haga clic botón pantalla puede usted primero luego después hola gracias cómo qué "
-          "mi tu yo quiero necesito ayuda".split())
-_EN = set("the a an of to and in is it you that for on with as this be are click button screen your "
-          "can first then after hello thanks how what my i want need help".split())
 _END = re.compile(r"(.+?[.!?:;])(\s+|$)|(.+?)\n+", re.S)  # sentence or line, then whitespace
-
-
-def language(text: str) -> str:
-    t = text.lower()
-    words = re.findall(r"[a-záéíóúñü]+", t)
-    es = sum(w in _ES for w in words) + 2 * len(re.findall(r"[ñ¿¡áéíóú]", t))
-    en = sum(w in _EN for w in words)
-    return "es" if es > en else "en"
 
 
 def clean(text: str) -> str:
@@ -46,12 +34,12 @@ class _Neural:
 
         from .download import fetch_url
 
-        model = fetch_url(KOKORO + "kokoro-v1.0.onnx", "kokoro/kokoro-v1.0.onnx", "the voice", status)
-        voices = fetch_url(KOKORO + "voices-v1.0.bin", "kokoro/voices-v1.0.bin", "the voice", status)
+        model = fetch_url(KOKORO + "kokoro-v1.0.onnx", "kokoro/kokoro-v1.0.onnx", i18n.t("the voice"), status)
+        voices = fetch_url(KOKORO + "voices-v1.0.bin", "kokoro/voices-v1.0.bin", i18n.t("the voice"), status)
         self.k = Kokoro(str(model), str(voices))
 
     def synth(self, sentence: str, lang: str):
-        voice, code = VOICES[lang]
+        voice, code = i18n.KOKORO[lang]
         return self.k.create(sentence, voice=voice, speed=SPEED, lang=code)
 
     def play(self, audio, alive: Callable[[], bool]) -> None:
@@ -71,6 +59,60 @@ class _Neural:
         import sounddevice as sd
 
         sd.stop()
+
+
+PIPER = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
+
+
+class _Piper(_Neural):
+    """Piper voice (VITS, onnx). Phonemes from espeak-ng, the same library Kokoro already ships."""
+    name = "piper"
+
+    def __init__(self, file: str, status: Callable):
+        import json
+
+        import onnxruntime as ort
+
+        from .download import fetch_url
+
+        model = fetch_url(PIPER + file, "piper/" + file.rsplit("/", 1)[1], i18n.t("the voice"), status)
+        cfg = fetch_url(PIPER + file + ".json", "piper/" + file.rsplit("/", 1)[1] + ".json", i18n.t("the voice"), status)
+        self.cfg = json.loads(cfg.read_text(encoding="utf-8"))
+        self.ids = self.cfg["phoneme_id_map"]
+        self.rate = self.cfg["audio"]["sample_rate"]
+        self.sess = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+        self.inputs = {i.name for i in self.sess.get_inputs()}
+        self.phon = _espeak(self.cfg["espeak"]["voice"])
+
+    def synth(self, sentence: str, lang: str):
+        import unicodedata
+
+        import numpy as np
+
+        ph = unicodedata.normalize("NFD", self.phon.phonemize([sentence], strip=True)[0])
+        pad, ids = self.ids["_"], list(self.ids["^"]) + list(self.ids["_"])
+        for c in ph:
+            if c in self.ids:
+                ids += self.ids[c] + pad
+        ids += self.ids["$"]
+        inf = self.cfg.get("inference", {})
+        feed = {"input": np.array([ids], np.int64), "input_lengths": np.array([len(ids)], np.int64),
+                "scales": np.array([inf.get("noise_scale", 0.667), inf.get("length_scale", 1.0) / SPEED,
+                                    inf.get("noise_w", 0.8)], np.float32)}
+        if "sid" in self.inputs:
+            feed["sid"] = np.array([0], np.int64)
+        audio = self.sess.run(None, feed)[0].squeeze()
+        return audio.astype(np.float32), self.rate
+
+
+def _espeak(voice: str):
+    import espeakng_loader
+    from phonemizer.backend import EspeakBackend
+    from phonemizer.backend.espeak.wrapper import EspeakWrapper
+
+    EspeakWrapper.set_library(espeakng_loader.get_library_path())
+    EspeakWrapper.set_data_path(espeakng_loader.get_data_path())
+    return EspeakBackend(voice, preserve_punctuation=True, with_stress=True, language_switch="remove-flags")
 
 
 class _OSVoice:
@@ -94,16 +136,21 @@ class _OSVoice:
             self.cmd = None
 
     def synth(self, sentence: str, lang: str):
-        return sentence  # nothing to precompute
+        return sentence, (i18n.LANGS[lang].whisper or lang.split("-")[0]) if lang in i18n.LANGS else lang
 
-    def play(self, text: str, alive: Callable[[], bool]) -> None:
+    def play(self, item, alive: Callable[[], bool]) -> None:
+        text, lang = item
         if not self.cmd or not alive():
             return
         kw = {"creationflags": 0x08000000} if SYSTEM == "Windows" else {}
-        if self.cmd[0] == "spd-say":
-            self.proc = subprocess.Popen(self.cmd + [text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cmd = self.cmd
+        if cmd[0] == "espeak-ng":
+            cmd = cmd[:1] + ["-v", lang] + cmd[1:]
+        if cmd[0] == "spd-say":
+            self.proc = subprocess.Popen(cmd[:1] + ["-l", lang] + cmd[1:] + [text], stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL)
         else:
-            self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL, **kw)
             self.proc.stdin.write(text.encode("utf-8"))
             self.proc.stdin.close()
@@ -119,10 +166,10 @@ class _OSVoice:
 class TTS:
     def __init__(self, status: Callable):
         self.status = status
-        self.engine = None
+        self.engines: dict = {}  # one per voice, loaded on first use
         self.gen = 0  # bumps on every begin/stop; stale speech threads see it and quit
         self.load_lock = threading.Lock()
-        self.buf = self.prefix = self.hint = ""
+        self.buf = self.prefix = ""
         self.lang = "en"
         self.text_q: queue.Queue = queue.Queue()
 
@@ -130,40 +177,52 @@ class TTS:
     def warm(self, done: Callable[[], None] = lambda: None) -> None:
         """Get the voice ready in the background so the first answer speaks right away."""
         def run():
-            fresh = self.engine is None
+            fresh = self._key() not in self.engines
             self._engine()
             if fresh:
                 done()
         threading.Thread(target=run, daemon=True).start()
 
-    def _engine(self):
+    @staticmethod
+    def _key(lang: str = None) -> str:
+        lang = lang or i18n.lang()
+        if lang in i18n.KOKORO:
+            return "kokoro"
+        return i18n.LANGS[lang].piper or "os"
+
+    def _engine(self, lang: str = None):
+        key = self._key(lang)
         with self.load_lock:
-            if self.engine is None:
+            if key not in self.engines:
                 try:
-                    self.engine = _Neural(self.status)
+                    if key == "os":
+                        raise RuntimeError("no natural voice for this language yet")
+                    self.engines[key] = _Neural(self.status) if key == "kokoro" else _Piper(key, self.status)
                 except Exception as e:
-                    self.engine = _OSVoice()
-                    self.status(f"Using the basic voice (natural voice couldn't load: {e})")
-            return self.engine
+                    self.engines[key] = _OSVoice()
+                    self.status(i18n.t("Using the basic voice (natural voice couldn't load: {e})", e=e))
+            return self.engines[key]
 
     # ----- streaming -----
-    def begin(self, hint: str = "") -> None:
-        """Start a new spoken answer. hint = the user's question, to guess the language early."""
+    def begin(self) -> None:
+        """Start a new spoken answer, in the chosen language."""
         self.stop()
         gen = self.gen
-        self.buf, self.prefix, self.hint = "", "", hint
-        self.lang = None
+        self.buf, self.prefix = "", ""
+        self.lang = i18n.lang()
         self.text_q = text_q = queue.Queue()
+        lang = self.lang
         audio_q: queue.Queue = queue.Queue(maxsize=2)
         alive = lambda: self.gen == gen
 
         def synth_loop():  # text -> audio, one sentence ahead of playback
+            engine = self._engine(lang)
             while alive():
                 s = text_q.get()
                 if s is None or not alive():
                     break
                 try:
-                    audio_q.put(self._engine().synth(s, self.lang))
+                    audio_q.put((engine, engine.synth(s, self.lang)))
                 except Exception:
                     pass
             audio_q.put(None)
@@ -174,7 +233,7 @@ class TTS:
                 if a is None or not alive():
                     break
                 try:
-                    self._engine().play(a, alive)
+                    a[0].play(a[1], alive)
                 except Exception:
                     pass
         threading.Thread(target=synth_loop, daemon=True).start()
@@ -201,20 +260,18 @@ class TTS:
             return
         if not re.search(r"\w", s):
             return
-        if self.lang is None:
-            self.lang = language(self.hint + " " + s)
         self.text_q.put(s)
 
     def speak(self, text: str) -> None:
-        self.begin(text)
+        self.begin()
         self.feed(text)
         self.end()
 
     def stop(self) -> None:
         self.gen += 1
         self.text_q.put(None)
-        try:
-            if self.engine:
-                self.engine.stop()
-        except Exception:
-            pass
+        for e in list(self.engines.values()):
+            try:
+                e.stop()
+            except Exception:
+                pass

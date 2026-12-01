@@ -28,6 +28,12 @@ def config_dir() -> Path:
     return p
 
 
+def chats_dir() -> Path:
+    p = _base("data") / "chats"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def models_dir() -> Path:
     p = _base("data") / "models"
     p.mkdir(parents=True, exist_ok=True)

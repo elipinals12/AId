@@ -4,6 +4,7 @@ import json
 from .paths import config_dir
 
 DEFAULTS = {
+    "language": "",        # "en" / "es" / "fr"; "" = take the computer's language on first launch
     "speak": True,         # read answers aloud
     "text_size": "Normal", # Small / Normal / Large / Extra large
     "model": "auto",       # "auto" or a tier key from models.TIERS

@@ -1,0 +1,328 @@
+"""Languages: one setting drives the screen text, speech-to-text, the AI's reply language and the voice.
+
+Each step uses the best route for the chosen language:
+- AI: answers directly in languages it is strong in (NATIVE). Any other language: the question is
+  translated to English, the AI answers in English, and the answer is translated back (NLLB-200).
+- Speech in: Whisper, set to the language (99 languages). Others: typing only.
+- Voice: Kokoro (KOKORO) -> Piper -> the computer's own voice.
+- Screen text: written by hand for es/fr; for others machine-translated once and saved.
+"""
+import json
+import locale
+import os
+import platform
+import string
+import subprocess
+from dataclasses import dataclass
+from typing import Optional
+
+from .languages import ROWS
+
+
+@dataclass(frozen=True)
+class Lang:
+    code: str
+    nllb: Optional[str]      # translator code, None = not covered
+    whisper: Optional[str]   # speech-to-text code, None = typing only
+    english: str             # name for the AI / search
+    own: str                 # name in its own language
+    piper: Optional[str]     # Piper voice file
+
+
+LANGS = {r[0]: Lang(*r) for r in ROWS}
+MAIN = ["en", "es", "fr"]  # quick buttons on the first screen
+KOKORO = {"en": ("af_heart", "en-us"), "es": ("ef_dora", "es"), "fr": ("ff_siwis", "fr-fr"),
+          "it": ("if_sara", "it"), "pt": ("pf_dora", "pt-br")}
+# Qwen2.5 names these as well supported; everything else goes through the translator
+NATIVE = {"en", "es", "fr", "pt", "de", "it", "ru", "zh", "zh-Hant", "ja", "ko", "vi", "th", "ar", "id", "nl", "tr"}
+
+_cur = "en"
+_machine: dict = {}  # machine-translated screen text for the current language
+
+
+def lang() -> str:
+    return _cur
+
+
+def cur() -> Lang:
+    return LANGS[_cur]
+
+
+def set_lang(code: str) -> None:
+    global _cur, _machine
+    _cur = code if code in LANGS else "en"
+    _machine = {}
+    if _cur not in STRINGS and _cur != "en":
+        try:
+            _machine = json.loads(_ui_cache().read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+
+def native(code: str = None) -> bool:
+    """True = the AI handles this language itself (or no translator covers it, so it must try)."""
+    code = code or _cur
+    return code in NATIVE or not LANGS[code].nllb
+
+
+def name(code: str = None) -> str:
+    return LANGS[code or _cur].own
+
+
+def english_name(code: str = None) -> str:
+    return LANGS[code or _cur].english
+
+
+def system_lang() -> str:
+    """Language of the computer, for the first launch."""
+    tags = [os.environ.get(k, "") for k in ("LC_ALL", "LC_MESSAGES", "LANG")]
+    try:
+        if platform.system() == "Windows":
+            import ctypes
+
+            tags.insert(0, locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage(), ""))
+        elif platform.system() == "Darwin":
+            out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True,
+                                 text=True, timeout=2).stdout
+            tags.insert(0, out.strip("()\n \"").split('"')[0].strip())
+        tags.append(locale.getlocale()[0] or "")
+    except Exception:
+        pass
+    for tag in tags:
+        base = tag.split(".")[0].replace("_", "-").split("-")[0].lower()
+        if base in LANGS:
+            return base
+    return "en"
+
+
+def t(text: str, **kw) -> str:
+    s = STRINGS.get(_cur, {}).get(text) or _machine.get(text) or text
+    return s.format(**kw) if kw else s
+
+
+# ----- machine-translated screen text -----
+def _ui_cache():
+    from .paths import config_dir
+
+    return config_dir() / f"ui-{_cur}.json"
+
+
+def ui_ready() -> bool:
+    return _cur == "en" or _cur in STRINGS or bool(_machine) or not cur().nllb
+
+
+def _fields(s: str) -> list:
+    return sorted(f for _, f, _, _ in string.Formatter().parse(s) if f)
+
+
+def translate_ui(translator) -> None:
+    """Translate every screen string into the current language once, keep it on disk.
+    A string whose {placeholders} got mangled stays English."""
+    global _machine
+    keys = list(STRINGS["es"])
+    out = {}
+    for k, v in zip(keys, translator.many(keys, "eng_Latn", cur().nllb)):
+        try:
+            if v.strip() and _fields(v) == _fields(k):  # _fields raises on broken braces
+                out[k] = v
+        except Exception:
+            pass
+    _machine = out
+    try:
+        _ui_cache().write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+
+
+STRINGS = {
+    "es": {
+        "Hi! I'm AId.\nType a question below, or press Talk and say it.\nPress \"Show my screen\" and I can see what you see.":
+            "¡Hola! Soy AId.\nEscribe una pregunta abajo, o pulsa Hablar y dila.\nPulsa \"Mostrar mi pantalla\" y podré ver lo que ves.",
+        "Settings": "Ajustes",
+        "New chat": "Nueva charla",
+        "Chats": "Charlas",
+        "Back": "Volver",
+        "Starting...": "Iniciando...",
+        "Type it for me": "Escríbelo por mí",
+        "Stop": "Parar",
+        "Talk": "Hablar",
+        "Done talking": "Ya terminé",
+        "Done talking ({n})": "Ya terminé ({n})",
+        "Show my screen": "Mostrar mi pantalla",
+        "Send": "Enviar",
+        "Screen added. Now ask about it.": "Pantalla añadida. Ahora pregunta.",
+        "Remove": "Quitar",
+        "Getting ready...": "Preparando...",
+        "Couldn't start ({e}). Check internet and disk space, then click here.":
+            "No pude iniciar ({e}). Revisa internet y el espacio en disco, y haz clic aquí.",
+        "Switching to a smarter model... (one moment)": "Cambiando a un modelo más listo... (un momento)",
+        "Couldn't switch models ({e})": "No pude cambiar de modelo ({e})",
+        "Ready ({label}). Ask me anything.": "Listo ({label}). Pregúntame lo que quieras.",
+        "In the background: {what}": "En segundo plano: {what}",
+        "Screen added. Type or say your question, then Send.": "Pantalla añadida. Escribe o di tu pregunta y pulsa Enviar.",
+        "Couldn't take the screenshot: {e}": "No pude capturar la pantalla: {e}",
+        "One moment, I'm still busy... (your question is kept below)":
+            "Un momento, sigo ocupado... (tu pregunta sigue abajo)",
+        "What is on my screen? Tell me simply what to do next.":
+            "¿Qué hay en mi pantalla? Dime de forma sencilla qué hacer ahora.",
+        "Looking at your screen...": "Mirando tu pantalla...",
+        "Thinking...": "Pensando...",
+        "Answering...": "Respondiendo...",
+        "(stopped)": "(detenido)",
+        "Something went wrong: {e}": "Algo salió mal: {e}",
+        "Microphone problem: {e}": "Problema con el micrófono: {e}",
+        "Listening... I'll send when you stop talking.": "Escuchando... Lo envío cuando dejes de hablar.",
+        "Understanding you...": "Entendiéndote...",
+        "Sending in {n}... keep talking to add more": "Envío en {n}... sigue hablando para añadir más",
+        "Speech problem: {e}": "Problema de voz: {e}",
+        "I didn't hear anything. Try again a bit louder.": "No oí nada. Inténtalo otra vez un poco más alto.",
+        "Nothing to type yet. Ask me to type something for you first.": "Aún no hay nada que escribir. Primero pídeme que escriba algo.",
+        "After you press Yes, you get {n} seconds to click where it should go.": "Al pulsar Sí, tienes {n} segundos para hacer clic donde debe ir.",
+        "Click where I should type... {n}": "Haz clic donde debo escribir... {n}",
+        "Typing...": "Escribiendo...",
+        "Typed.": "Escrito.",
+        "Typing problem: {e}": "Problema al escribir: {e}",
+        "I can do this on your computer:": "Puedo hacer esto en tu computadora:",
+        "I'll step aside and press it in the window you used last.":
+            "Me aparto y lo hago en la última ventana que usaste.",
+        "Yes, do it": "Sí, hazlo",
+        "No": "No",
+        "Okay, I won't do it.": "Vale, no lo haré.",
+        "Doing it...": "Haciéndolo...",
+        "Done ✓": "Hecho ✓",
+        "I couldn't do that ({e}).": "No pude hacerlo ({e}).",
+        "AId settings": "Ajustes de AId",
+        "Language": "Idioma",
+        "Read answers out loud": "Leer las respuestas en voz alta",
+        "Text size": "Tamaño del texto",
+        "Small": "Pequeño", "Normal": "Normal", "Large": "Grande", "Extra large": "Muy grande",
+        "Advanced": "Avanzado",
+        "AI model": "Modelo de IA",
+        "Automatic ({label})": "Automático ({label})",
+        ", may be too big": ", puede ser muy grande",
+        "Close": "Cerrar",
+        "This computer: {hw}": "Esta computadora: {hw}",
+        "Kept free for other apps: {gb} GB": "Reservado para otras apps: {gb} GB",
+        "Now using: {model}": "Usando ahora: {model}",
+        "loading...": "cargando...",
+        "Small (fastest)": "Pequeño (el más rápido)",
+        "Medium": "Mediano",
+        "Huge (smartest)": "Enorme (el más listo)",
+        "No saved chats yet.": "Aún no hay charlas guardadas.",
+        "Delete": "Borrar",
+        "Delete?": "¿Borrar?",
+        "Opened an earlier chat. Keep talking.": "Charla anterior abierta. Sigue hablando.",
+        "Screenshot": "Captura",
+        "Type \"{v}\"": "Escribir \"{v}\"",
+        "Press {keys}": "Pulsar {keys}",
+        "Getting {label} (first time only): {pct}%, {size}{eta}": "Descargando {label} (solo la primera vez): {pct}%, {size}{eta}",
+        "{a:.1f} of {b:.1f} GB": "{a:.1f} de {b:.1f} GB",
+        ", about {eta} left": ", faltan unos {eta}",
+        "Loading {name}...": "Cargando {name}...",
+        "{name} didn't work, trying smaller...": "{name} no funcionó, probando uno más pequeño...",
+        "Getting speech ready (first time only)...": "Preparando el reconocimiento de voz (solo la primera vez)...",
+        "the voice": "la voz",
+        " (eyes)": " (vista)",
+        "Using the basic voice (natural voice couldn't load: {e})": "Usando la voz básica (la voz natural no cargó: {e})",
+        "More languages": "Más idiomas",
+        "Search": "Buscar",
+        "Speaking isn't available in {lang} yet. Please type.": "Todavía no se puede hablar en {lang}. Por favor, escribe.",
+        "Translating the buttons into {lang}...": "Traduciendo los botones al {lang}...",
+        "the translator": "el traductor",
+    },
+    "fr": {
+        "Hi! I'm AId.\nType a question below, or press Talk and say it.\nPress \"Show my screen\" and I can see what you see.":
+            "Bonjour ! Je suis AId.\nÉcrivez une question en bas, ou appuyez sur Parler et dites-la.\nAppuyez sur \"Montrer mon écran\" et je verrai ce que vous voyez.",
+        "Settings": "Réglages",
+        "New chat": "Nouvelle discussion",
+        "Chats": "Discussions",
+        "Back": "Retour",
+        "Starting...": "Démarrage...",
+        "Type it for me": "Écris-le pour moi",
+        "Stop": "Arrêter",
+        "Talk": "Parler",
+        "Done talking": "J'ai fini",
+        "Done talking ({n})": "J'ai fini ({n})",
+        "Show my screen": "Montrer mon écran",
+        "Send": "Envoyer",
+        "Screen added. Now ask about it.": "Écran ajouté. Posez votre question.",
+        "Remove": "Retirer",
+        "Getting ready...": "Préparation...",
+        "Couldn't start ({e}). Check internet and disk space, then click here.":
+            "Impossible de démarrer ({e}). Vérifiez internet et l'espace disque, puis cliquez ici.",
+        "Switching to a smarter model... (one moment)": "Passage à un modèle plus malin... (un instant)",
+        "Couldn't switch models ({e})": "Impossible de changer de modèle ({e})",
+        "Ready ({label}). Ask me anything.": "Prêt ({label}). Demandez-moi ce que vous voulez.",
+        "In the background: {what}": "En arrière-plan : {what}",
+        "Screen added. Type or say your question, then Send.": "Écran ajouté. Écrivez ou dites votre question, puis Envoyer.",
+        "Couldn't take the screenshot: {e}": "Impossible de capturer l'écran : {e}",
+        "One moment, I'm still busy... (your question is kept below)":
+            "Un instant, je suis encore occupé... (votre question est gardée en bas)",
+        "What is on my screen? Tell me simply what to do next.":
+            "Qu'y a-t-il sur mon écran ? Dites-moi simplement quoi faire ensuite.",
+        "Looking at your screen...": "Je regarde votre écran...",
+        "Thinking...": "Je réfléchis...",
+        "Answering...": "Je réponds...",
+        "(stopped)": "(arrêté)",
+        "Something went wrong: {e}": "Un problème est survenu : {e}",
+        "Microphone problem: {e}": "Problème de micro : {e}",
+        "Listening... I'll send when you stop talking.": "J'écoute... J'envoie quand vous arrêtez de parler.",
+        "Understanding you...": "Je vous comprends...",
+        "Sending in {n}... keep talking to add more": "Envoi dans {n}... continuez à parler pour ajouter",
+        "Speech problem: {e}": "Problème de voix : {e}",
+        "I didn't hear anything. Try again a bit louder.": "Je n'ai rien entendu. Réessayez un peu plus fort.",
+        "Nothing to type yet. Ask me to type something for you first.": "Rien à écrire pour l'instant. Demandez-moi d'abord d'écrire quelque chose.",
+        "After you press Yes, you get {n} seconds to click where it should go.": "Après Oui, vous avez {n} secondes pour cliquer là où il faut écrire.",
+        "Click where I should type... {n}": "Cliquez là où je dois écrire... {n}",
+        "Typing...": "J'écris...",
+        "Typed.": "Écrit.",
+        "Typing problem: {e}": "Problème d'écriture : {e}",
+        "I can do this on your computer:": "Je peux faire ceci sur votre ordinateur :",
+        "I'll step aside and press it in the window you used last.":
+            "Je m'écarte et je le fais dans la dernière fenêtre utilisée.",
+        "Yes, do it": "Oui, fais-le",
+        "No": "Non",
+        "Okay, I won't do it.": "D'accord, je ne le fais pas.",
+        "Doing it...": "Je le fais...",
+        "Done ✓": "Fait ✓",
+        "I couldn't do that ({e}).": "Je n'ai pas pu le faire ({e}).",
+        "AId settings": "Réglages d'AId",
+        "Language": "Langue",
+        "Read answers out loud": "Lire les réponses à voix haute",
+        "Text size": "Taille du texte",
+        "Small": "Petit", "Normal": "Normal", "Large": "Grand", "Extra large": "Très grand",
+        "Advanced": "Avancé",
+        "AI model": "Modèle d'IA",
+        "Automatic ({label})": "Automatique ({label})",
+        ", may be too big": ", peut-être trop gros",
+        "Close": "Fermer",
+        "This computer: {hw}": "Cet ordinateur : {hw}",
+        "Kept free for other apps: {gb} GB": "Gardé libre pour les autres apps : {gb} Go",
+        "Now using: {model}": "Utilise : {model}",
+        "loading...": "chargement...",
+        "Small (fastest)": "Petit (le plus rapide)",
+        "Medium": "Moyen",
+        "Huge (smartest)": "Énorme (le plus malin)",
+        "No saved chats yet.": "Aucune discussion enregistrée.",
+        "Delete": "Supprimer",
+        "Delete?": "Supprimer ?",
+        "Opened an earlier chat. Keep talking.": "Discussion précédente ouverte. Continuez.",
+        "Screenshot": "Capture",
+        "Type \"{v}\"": "Écrire \"{v}\"",
+        "Press {keys}": "Appuyer sur {keys}",
+        "Getting {label} (first time only): {pct}%, {size}{eta}": "Téléchargement de {label} (une seule fois) : {pct} %, {size}{eta}",
+        "{a:.1f} of {b:.1f} GB": "{a:.1f} sur {b:.1f} Go",
+        ", about {eta} left": ", encore environ {eta}",
+        "Loading {name}...": "Chargement de {name}...",
+        "{name} didn't work, trying smaller...": "{name} n'a pas marché, essai d'un plus petit...",
+        "Getting speech ready (first time only)...": "Préparation de la reconnaissance vocale (une seule fois)...",
+        "the voice": "la voix",
+        " (eyes)": " (vue)",
+        "Using the basic voice (natural voice couldn't load: {e})": "Voix de base utilisée (la voix naturelle n'a pas chargé : {e})",
+        "More languages": "Plus de langues",
+        "Search": "Rechercher",
+        "Speaking isn't available in {lang} yet. Please type.": "On ne peut pas encore parler en {lang}. Merci d'écrire.",
+        "Translating the buttons into {lang}...": "Traduction des boutons en {lang}...",
+        "the translator": "le traducteur",
+    },
+}

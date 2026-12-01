@@ -10,15 +10,19 @@ import tkinter.font as tkfont
 
 import customtkinter as ctk
 
-from . import control, hardware, install
+from . import chats, control, hardware, i18n, install
+from .i18n import t
 from .paths import asset
 from .llm import LLM
 from .models import TIERS, auto_tier, fit
 from .settings import Settings
 from .stt import STT
+from .translate import Translator
 from .tts import TTS
 
+SENTENCE_END = re.compile(r"[.!?:;](?=\s)|\n")  # where a streamed English answer can be translated
 SILENCE_SEND = 5.0  # seconds of quiet that ends a Talk turn
+TYPE_WAIT = 5       # seconds to click into the right box before AId types
 SIZES = {"Small": 15, "Normal": 18, "Large": 22, "Extra large": 27}  # body text, before screen scaling
 ALPHA = 0.95          # slight see-through
 
@@ -78,13 +82,19 @@ class App:
         except Exception:
             pass
         self.cfg = Settings()
+        if not self.cfg["language"]:
+            self.cfg.set("language", i18n.system_lang())
+        i18n.set_lang(self.cfg["language"])
         self.scale = self._screen_scale()
         self.hw = hardware.detect()
         self.llm = None
         self.stt = STT(self.hw, self.set_status)
         self.tts = TTS(self.bg_progress)  # voice download is background work
-        self.history: list[dict] = []
-        self.last_reply = ""
+        self.tr = Translator(self.hw.threads, self.bg_progress)  # only used for languages the AI is weak in
+        self.pack_lock = threading.Lock()
+        self.chat_rec = chats.Chat()  # saved on disk after the first answer
+        self.chat_list = None          # the "Chats" panel, when open
+        self.last_typing = None        # the AI's latest [TYPE: ...] offer, for "Type it for me"
         self.lock = threading.Lock()  # held while loading or answering
         self.cancel = False
         self.recording = False
@@ -101,10 +111,15 @@ class App:
         self.f_small = ctk.CTkFont(family="Helvetica")
         self._build()
         self.apply_text_size()
+        self.render_chat()
         self.dock()
         self.root.bind("<Configure>", self._on_resize)
         self._listen_for_second_launch()
         self.reload_model()
+
+    @property
+    def history(self) -> list[dict]:
+        return self.chat_rec.history
 
     # ---------- layout ----------
     def btn(self, parent, text, cmd, color=GREY, hover=GREY_HI, font=None, **kw):
@@ -134,13 +149,15 @@ class App:
         # status line + loading bar
         self.top = top = ctk.CTkFrame(r, fg_color="transparent")
         top.pack(fill="x", padx=pad, pady=(pad, 0))
-        self.settings_btn = self.btn(top, "Settings", self.open_settings, font=self.f_small)
+        self.settings_btn = self.btn(top, t("Settings"), self.open_settings, font=self.f_small)
         self.settings_btn.pack(side="right")
         self.flip_btn = self.btn(top, "\u25c0", self.flip, font=self.f_small, width=44)
         self.flip_btn.pack(side="right", padx=(0, 8))
-        self.new_btn = self.btn(top, "New chat", self.new_chat, font=self.f_small)
+        self.new_btn = self.btn(top, t("New chat"), self.new_chat, font=self.f_small)
         self.new_btn.pack(side="left")
-        self.status = ctk.CTkLabel(r, text="Starting...", font=self.f_small, text_color=MUTED,
+        self.chats_btn = self.btn(top, t("Chats"), self.toggle_chats, font=self.f_small)
+        self.chats_btn.pack(side="left", padx=(8, 0))
+        self.status = ctk.CTkLabel(r, text=t("Starting..."), font=self.f_small, text_color=MUTED,
                                    anchor="w", justify="left")
         self.status.pack(fill="x", padx=pad + 2, pady=(6, 0))
         self.status.bind("<Button-1>", lambda _e: self.load_failed and self.reload_model())
@@ -155,21 +172,21 @@ class App:
         row2 = ctk.CTkFrame(bottom, fg_color="transparent")
         row2.pack(side="bottom", fill="x", pady=(8, 0))
         row2.grid_columnconfigure((0, 1), weight=1, uniform="b")
-        self.type_btn = self.btn(row2, "Type it for me", self.on_type)
+        self.type_btn = self.btn(row2, t("Type it for me"), self.on_type)
         self.type_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.stop_btn = self.btn(row2, "Stop", self.on_stop)
+        self.stop_btn = self.btn(row2, t("Stop"), self.on_stop)
         self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.talk_btn = self.btn(bottom, "Talk", self.on_talk, GREEN, GREEN_HI)
+        self.talk_btn = self.btn(bottom, t("Talk"), self.on_talk, GREEN, GREEN_HI)
         self.talk_btn.pack(side="bottom", fill="x", pady=(8, 0))
 
-        self.screen_btn = self.btn(bottom, "Show my screen", self.on_screen, BLUE, BLUE_HI)
+        self.screen_btn = self.btn(bottom, t("Show my screen"), self.on_screen, BLUE, BLUE_HI)
         self.screen_btn.pack(side="bottom", fill="x", pady=(8, 0))
 
         # multi-line input that wraps; Enter sends, Shift+Enter = new line
         row = ctk.CTkFrame(bottom, fg_color=FIELD, corner_radius=12)
         row.pack(side="bottom", fill="x")
-        self.btn(row, "Send", self.on_send, BLUE, BLUE_HI, width=90).pack(side="right", fill="y", padx=6, pady=6)
+        self.btn(row, t("Send"), self.on_send, BLUE, BLUE_HI, width=90).pack(side="right", fill="y", padx=6, pady=6)
         self.entry = ctk.CTkTextbox(row, font=self.f_body, wrap="word", fg_color=FIELD, text_color=TEXT,
                                     border_width=0, corner_radius=12)
         self.entry.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
@@ -186,39 +203,108 @@ class App:
         self.chip = ctk.CTkFrame(bottom, fg_color=FIELD, corner_radius=12)
         self.chip_img = ctk.CTkLabel(self.chip, text="")
         self.chip_img.pack(side="left", padx=8, pady=6)
-        self.chip_text = ctk.CTkLabel(self.chip, text="Screen added. Now ask about it.", font=self.f_small,
+        self.chip_text = ctk.CTkLabel(self.chip, text=t("Screen added. Now ask about it."), font=self.f_small,
                                       text_color=TEXT, anchor="w", justify="left")
         self.chip_text.pack(side="left", fill="x", expand=True)
-        self.btn(self.chip, "Remove", self.clear_attachment, font=self.f_small).pack(side="right", padx=8)
+        self.btn(self.chip, t("Remove"), self.clear_attachment, font=self.f_small).pack(side="right", padx=8)
         self.attached = None  # (path, data_uri, PIL image)
 
         self.chat = ctk.CTkScrollableFrame(r, fg_color=CARD, corner_radius=14)
         self.chat.pack(fill="both", expand=True, padx=pad, pady=10)
         self.chat._parent_canvas.bind("<Configure>", lambda _e: self._rewrap(), add="+")
-        self.welcome()
         self.entry.focus_set()
 
     # ---------- chat bubbles ----------
     def welcome(self):
-        lab = ctk.CTkLabel(self.chat, text=WELCOME, font=self.f_body, text_color=MUTED, justify="center")
-        lab.pack(pady=16, fill="x")
+        lab = ctk.CTkLabel(self.chat, text=t(WELCOME), font=self.f_body, text_color=MUTED, justify="center")
+        lab.pack(pady=(16, 8), fill="x")
         self.bubbles.append(lab)  # so it re-wraps with the window
+        # language right on the first screen, each in its own words
+        self.lang_picker(self.chat).pack(pady=(0, 16))
+
+    def lang_picker(self, parent):
+        """Quick buttons (English, Español, Français, + the current one) and "More languages"."""
+        box = ctk.CTkFrame(parent, fg_color="transparent")
+        codes = list(dict.fromkeys(i18n.MAIN + [i18n.lang()]))
+        names = {i18n.name(c): c for c in codes}
+        pick = ctk.CTkSegmentedButton(box, values=list(names), font=self.f_small,
+                                      selected_color=BLUE, selected_hover_color=BLUE_HI,
+                                      command=lambda n: self.set_language(names[n]))
+        pick.set(i18n.name())
+        pick.pack()
+        ctk.CTkButton(box, text=t("More languages") + " \u25b8", font=self.f_small, fg_color="transparent",
+                      hover_color=GREY, text_color=MUTED, width=10,
+                      command=self.open_languages).pack(pady=(4, 0))
+        return box
+
+    def render_chat(self):
+        """Show self.chat_rec from the start (welcome if empty)."""
+        for w in self.chat.winfo_children():
+            w.destroy()
+        self.bubbles, self.ai_label = [], None
+        if not self.chat_rec.messages:
+            self.welcome()
+        for m in self.chat_rec.messages:
+            self.bubble(m["text"], m["role"] == "user", m.get("image"))
+        self.last_typing = None
+        for m in self.chat_rec.messages:
+            if m["role"] == "assistant":
+                self.last_typing = next((a for a in control.parse(m["content"]) if a.kind == "type"),
+                                        self.last_typing)
 
     def thumb(self, img, width: int):
         h = max(1, int(img.height * width / img.width))
         return ctk.CTkImage(light_image=img, dark_image=img, size=(width, h))
 
-    def bubble(self, text: str, mine: bool, image=None):
+    def bubble(self, text: str, mine: bool, shot=None):
+        """shot: screenshot file. Shown small; click it to see it big."""
         row = ctk.CTkFrame(self.chat, fg_color="transparent")
         row.pack(fill="x", pady=5, padx=4)
-        extra = {"image": self.thumb(image, 220), "compound": "top"} if image is not None else {}
+        extra = {}
+        if shot:
+            try:
+                from PIL import Image
+
+                with Image.open(shot) as im:
+                    small = im.convert("RGB")
+                small.thumbnail((440, 440))
+                extra = {"image": self.thumb(small, 220), "compound": "top"}
+            except Exception:  # file moved or deleted
+                text = f"[{t('Screenshot')}]\n{text}"
+                shot = None
         lab = ctk.CTkLabel(row, text=text, font=self.f_body, text_color=TEXT, justify="left", anchor="w",
                            fg_color=USER_BUBBLE if mine else AI_BUBBLE, corner_radius=14, padx=12, pady=8, **extra)
         lab.pack(side="right" if mine else "left")
+        if shot:
+            lab.bind("<Button-1>", lambda _e, p=shot: self.enlarge(p))
+            lab._label.configure(cursor="hand2")
         self.bubbles.append(lab)
         self._rewrap(lab)
         self.scroll_down()
         return lab
+
+    def enlarge(self, path):
+        """Screenshot at up to 90% of the screen. Click or Esc closes it."""
+        from PIL import Image, ImageTk
+
+        try:
+            with Image.open(path) as im:
+                img = im.convert("RGB")
+        except Exception as e:
+            self.set_status(str(e))
+            return
+        img.thumbnail((int(self.root.winfo_screenwidth() * 0.9), int(self.root.winfo_screenheight() * 0.85)))
+        win = tk.Toplevel(self.root, bg="black")
+        win.title("AId")
+        win.attributes("-topmost", True)
+        win.photo = ImageTk.PhotoImage(img)  # keep a ref
+        tk.Label(win, image=win.photo, bd=0, cursor="hand2").pack()
+        x = (self.root.winfo_screenwidth() - img.width) // 2
+        y = max(0, (self.root.winfo_screenheight() - img.height) // 2 - 20)
+        win.geometry(f"+{x}+{y}")
+        win.bind("<Button-1>", lambda _e: win.destroy())
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.after(50, lambda: (win.lift(), win.focus_force()))
 
     def _rewrap(self, only=None):
         # set on the inner tk label: real screen pixels, no ctk scaling guesswork
@@ -443,11 +529,11 @@ class App:
                     self.stt.warm()
                 except Exception as e:
                     self.load_failed = True
-                    self.set_status(f"Couldn't start ({e}). Check internet and disk space, then click here.")
+                    self.set_status(t("Couldn't start ({e}). Check internet and disk space, then click here.", e=e))
                     return
             self.idle_status()
             self.run_bg(lambda: self._prefetch(gen))
-        self.set_status("Getting ready...", BUSY)
+        self.set_status(t("Getting ready..."), BUSY)
         self.run_bg(work)
 
     def schedule_prewarm(self):
@@ -460,7 +546,7 @@ class App:
         self.prewarm_job = None
         text = self.entry.get("1.0", "end").strip() if text is None else text
         llm = self.llm
-        if llm and text and not self.lock.locked():
+        if llm and text and not self.lock.locked() and i18n.native():
             hist = list(self.history)
             self.run_bg(lambda: llm.prewarm(hist, text))
 
@@ -476,6 +562,7 @@ class App:
 
         if self.cfg["speak"]:
             self.tts._engine()  # voice files
+        self._language_pack()
         target = self.llm.target() if self.llm else None
         wanted = [m for m in dict.fromkeys([target, *TIERS[:2]]) if m]
         for m in wanted:
@@ -485,7 +572,7 @@ class App:
                 continue
             try:
                 fetch(m.repo, m.file, m.name, self.bg_progress)
-                fetch(m.repo, m.mmproj, m.name + " (eyes)", self.bg_progress)
+                fetch(m.repo, m.mmproj, m.name + t(" (eyes)"), self.bg_progress)
             except Exception:
                 continue  # no disk / offline: try again next launch
             if m == target and self.llm and self.llm.model != target:
@@ -499,7 +586,7 @@ class App:
         with self.lock:
             if gen != self.load_gen:
                 return
-            self.set_status("Switching to a smarter model... (one moment)", BUSY)
+            self.set_status(t("Switching to a smarter model... (one moment)"), BUSY)
             old = self.llm
             self.llm = None
             old.unload()
@@ -509,7 +596,7 @@ class App:
                 self.llm = llm
                 llm.prewarm(self.history, "")
             except Exception as e:
-                self.set_status(f"Couldn't switch models ({e})")
+                self.set_status(t("Couldn't switch models ({e})", e=e))
                 return
         self.idle_status()
 
@@ -524,9 +611,9 @@ class App:
 
     def ready_text(self) -> str:
         if not self.llm:
-            return "Getting ready..."
-        base = f"Ready ({self.llm.model.label}). Ask me anything."
-        return base + (f"\nIn the background: {self.bg[0]}" if self.bg else "")
+            return t("Getting ready...")
+        base = t("Ready ({label}). Ask me anything.", label=t(self.llm.model.label))
+        return base + ("\n" + t("In the background: {what}", what=self.bg[0]) if self.bg else "")
 
     # ---------- actions ----------
     def _take_input(self) -> str:
@@ -539,7 +626,7 @@ class App:
         if text:
             self.ask(text)
         elif self.attached:  # screen added, no question: ask the obvious one
-            self.ask("What is on my screen? Tell me simply what to do next.")
+            self.ask(t("What is on my screen? Tell me simply what to do next."))
 
     def on_screen(self):
         """One click: hide, grab the screen, come back with it attached to the next question."""
@@ -555,7 +642,7 @@ class App:
             self.attached = capture()
         except Exception as e:
             self.attached = None
-            self.set_status(f"Couldn't take the screenshot: {e}")
+            self.set_status(t("Couldn't take the screenshot: {e}", e=e))
         finally:
             self.bring_to_front()
             if self.settings_win and self.settings_win.winfo_exists():
@@ -563,7 +650,7 @@ class App:
         if self.attached:
             self.chip_img.configure(image=self.thumb(self.attached[2], int(90)))
             self.chip.pack(side="bottom", fill="x", pady=(0, 8), after=self.entry.master)  # just above the input
-            self.set_status("Screen added. Type or say your question, then Send.")
+            self.set_status(t("Screen added. Type or say your question, then Send."))
             self.entry.focus_set()
 
     def clear_attachment(self):
@@ -576,70 +663,98 @@ class App:
 
     def ask(self, text: str):
         if not self.llm or not self.lock.acquire(blocking=False):
-            self.set_status("One moment, I'm still busy... (your question is kept below)")
+            self.set_status(t("One moment, I'm still busy... (your question is kept below)"))
             self.entry.delete("1.0", "end")  # don't lose what they typed or said
             self.entry.insert("1.0", text)
             return
         self.cancel = False
         self.tts.stop()
+        if self.chat_list:
+            self.toggle_chats()
         uri = self.attached[1] if self.attached else None
-        self.bubble(text, mine=True, image=self.attached[2] if self.attached else None)
+        shot = self.attached[0] if self.attached else None
+        self.bubble(text, mine=True, shot=shot)
         self.clear_attachment()
         self.ai_label = self.bubble("...", mine=False)
-        self.run_bg(lambda: self._answer(text, uri))
+        rec = self.chat_rec
+        self.run_bg(lambda: self._answer(text, uri, shot, rec))
 
-    def _answer(self, text: str, uri):
+    def _answer(self, text: str, uri, shot, rec):
         try:
-            self.set_status("Looking at your screen..." if uri else "Thinking...", BUSY)
+            self.set_status(t("Looking at your screen...") if uri else t("Thinking..."), BUSY)
+            L = i18n.cur()
+            pivot = not i18n.native()  # weak language for the AI: it works in English, we translate
+            to_en = lambda s: self.tr(s, L.nllb, "eng_Latn")
+            from_en = lambda s: self.tr(s, "eng_Latn", L.nllb)
+            asked_en = to_en(text) if pivot else text
             speak = self.cfg["speak"]
             if speak:
-                self.tts.begin(text)  # voice starts on the first finished sentence
-            reply, spoken = "", 0
-            for tok in self.llm.chat(self.history, text, uri, lambda: self.cancel):
+                self.tts.begin()  # voice starts on the first finished sentence
+            reply, spoken, done_en, done_out = "", 0, 0, ""
+            for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel):
                 if not reply:
-                    self.set_status("Answering...", BUSY)
+                    self.set_status(t("Answering..."), BUSY)
                 reply += tok
                 shown = control.visible(reply)  # action tags are hidden, not read aloud
+                if pivot:  # translate each finished sentence as it arrives
+                    ends = [m.end() for m in SENTENCE_END.finditer(shown, done_en)]
+                    if not ends:
+                        continue
+                    done_out = (done_out + " " + from_en(shown[done_en:ends[-1]])).strip()
+                    done_en = ends[-1]
+                    shown = done_out
                 if speak and len(shown) > spoken:
                     self.tts.feed(shown[spoken:])
                     spoken = len(shown)
                 self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
+            final = control.visible(reply)
+            if pivot and not self.cancel:
+                final = (done_out + " " + from_en(final[done_en:])).strip()
+                if speak and len(final) > spoken:
+                    self.tts.feed(final[spoken:])
+                self.ui(lambda r=final: self.stream_to_ai(r or "..."))
             if speak:
                 self.tts.stop() if self.cancel else self.tts.end()
-            asked = " ".join([m["content"] for m in self.history[-2:] if m["role"] == "user"] + [text])
-            actions = [] if self.cancel else control.parse(reply, asked)
+            asked = " ".join([m["content"] for m in rec.history[-2:] if m["role"] == "user"] + [asked_en])
+            strict = pivot or i18n.lang() in control.TYPE_WORDS_FOR
+            actions = [] if self.cancel else control.parse(reply, asked, strict)
             if actions:
+                if rec is self.chat_rec:
+                    self.last_typing = next((a for a in actions if a.kind == "type"), self.last_typing)
                 self.ui(lambda: self.confirm_card(actions))
             if not reply:
-                self.ui(lambda: self.stream_to_ai("(stopped)"))
+                self.ui(lambda: self.stream_to_ai(t("(stopped)")))
             else:
-                said = text + ("\n(I shared a screenshot of my screen.)" if uri else "")
-                self.history += [{"role": "user", "content": said}, {"role": "assistant", "content": reply}]
-                self.last_reply = control.visible(reply)
-            pass
+                said = asked_en + ("\n(I shared a screenshot of my screen.)" if uri else "")
+                rec.add("user", text, said, shot)  # the AI gets text only; the picture stays on screen
+                rec.add("assistant", final if pivot else control.visible(reply), reply)
+                rec.save()
         except Exception as e:
-            self.set_status(f"Something went wrong: {e}")
+            self.set_status(t("Something went wrong: {e}", e=e))
         finally:
             self.lock.release()
             self.idle_status()
 
     def on_talk(self):
+        if not self.recording and not i18n.cur().whisper:
+            self.set_status(t("Speaking isn't available in {lang} yet. Please type.", lang=i18n.name()))
+            return
         if not self.recording:
             self.tts.stop()
             self.entry.delete("1.0", "end")
             try:
                 self.stt.start(on_text=lambda t: self.ui(lambda: self._heard(t)))
             except Exception as e:
-                self.set_status(f"Microphone problem: {e}")
+                self.set_status(t("Microphone problem: {e}", e=e))
                 return
             self.recording = True
-            self.talk_btn.configure(text="Done talking", fg_color=RED, hover_color=RED_HI)
-            self.set_status("Listening... I'll send when you stop talking.")
+            self.talk_btn.configure(text=t("Done talking"), fg_color=RED, hover_color=RED_HI)
+            self.set_status(t("Listening... I'll send when you stop talking."))
             self.root.after(200, self._watch_silence)
         else:
             self.recording = False
-            self.talk_btn.configure(text="Talk", fg_color=GREEN, hover_color=GREEN_HI)
-            self.set_status("Understanding you...", BUSY)
+            self.talk_btn.configure(text=t("Talk"), fg_color=GREEN, hover_color=GREEN_HI)
+            self.set_status(t("Understanding you..."), BUSY)
             self.run_bg(self._transcribe)
 
     def _watch_silence(self):
@@ -652,11 +767,11 @@ class App:
             return
         if quiet >= 1.0:
             left = math.ceil(SILENCE_SEND - quiet)
-            self.talk_btn.configure(text=f"Done talking ({left})")
-            self.set_status(f"Sending in {left}... keep talking to add more", (quiet - 1) / (SILENCE_SEND - 1))
-        elif self.talk_btn.cget("text") != "Done talking":
-            self.talk_btn.configure(text="Done talking")
-            self.set_status("Listening... I'll send when you stop talking.")
+            self.talk_btn.configure(text=t("Done talking ({n})", n=left))
+            self.set_status(t("Sending in {n}... keep talking to add more", n=left), (quiet - 1) / (SILENCE_SEND - 1))
+        elif self.talk_btn.cget("text") != t("Done talking"):
+            self.talk_btn.configure(text=t("Done talking"))
+            self.set_status(t("Listening... I'll send when you stop talking."))
         self.root.after(200, self._watch_silence)
 
     def _heard(self, text: str):
@@ -670,43 +785,33 @@ class App:
         try:
             text = self.stt.stop_and_transcribe()
         except Exception as e:
-            self.set_status(f"Speech problem: {e}")
+            self.set_status(t("Speech problem: {e}", e=e))
             return
         if text:
             self.ui(lambda: (self.entry.delete("1.0", "end"), self.ask(text)))
         else:
-            self.set_status("I didn't hear anything. Try again a bit louder.")
+            self.set_status(t("I didn't hear anything. Try again a bit louder."))
 
     def on_type(self):
-        if not self.last_reply:
-            self.set_status("Nothing to type yet. Ask me something first.")
+        """Types what the AI offered to type (its [TYPE: ...] text), never its chat answer. Asks first."""
+        if not self.last_typing:
+            self.set_status(t("Nothing to type yet. Ask me to type something for you first."))
             return
-        self._countdown(4)
-
-    def _countdown(self, n: int):
-        if n > 0:
-            self.set_status(f"Click where I should type... {n}", (4 - n) / 4)
-            self.root.after(1000, lambda: self._countdown(n - 1))
-        else:
-            self.set_status("Typing...", BUSY)
-            self.run_bg(self._type)
-
-    def _type(self):
-        try:
-            control.type_text(self.last_reply)
-            self.set_status("Typed.")
-        except Exception as e:
-            self.set_status(f"Typing problem: {e}")
+        if self.chat_list:
+            self.toggle_chats()
+        self.confirm_card([self.last_typing])
 
     # ---------- keyboard actions (always need a clear yes) ----------
     def confirm_card(self, actions):
+        typing = any(a.kind == "type" for a in actions)
         row = ctk.CTkFrame(self.chat, fg_color="transparent")
         row.pack(fill="x", pady=5, padx=4)
         card = ctk.CTkFrame(row, fg_color=FIELD, corner_radius=14, border_width=2, border_color=AI_BUBBLE)
         card.pack(side="left", fill="x", expand=True, padx=(0, 40))
         steps = "\n".join(f"\u2022 {a.describe()}" for a in actions)
-        msg = ctk.CTkLabel(card, text=f"I can do this on your computer:\n{steps}\n\n"
-                                      "I'll step aside and press it in the window you used last.",
+        how = (t("After you press Yes, you get {n} seconds to click where it should go.", n=TYPE_WAIT) if typing
+               else t("I'll step aside and press it in the window you used last."))
+        msg = ctk.CTkLabel(card, text=f"{t('I can do this on your computer:')}\n{steps}\n\n{how}",
                            font=self.f_body, text_color=TEXT, justify="left", anchor="w")
         msg.pack(fill="x", padx=12, pady=(10, 6))
         self.bubbles.append(msg)
@@ -718,38 +823,238 @@ class App:
         def answer(yes: bool):
             btns.destroy()
             if not yes:
-                msg.configure(text=f"Okay, I won't do it.\n{steps}")
+                msg.configure(text=t("Okay, I won't do it.") + f"\n{steps}")
                 return
-            msg.configure(text=f"Doing it...\n{steps}")
-            self.run_bg(lambda: self._do_actions(actions, msg, steps))
-        self.btn(btns, "Yes, do it", lambda: answer(True), GREEN, GREEN_HI).grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.btn(btns, "No", lambda: answer(False)).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+            if typing:
+                self._type_countdown(TYPE_WAIT, actions, msg, steps)
+            else:
+                msg.configure(text=t("Doing it...") + f"\n{steps}")
+                self.run_bg(lambda: self._do_actions(actions, msg, steps, step_aside=True))
+        self.btn(btns, t("Yes, do it"), lambda: answer(True), GREEN, GREEN_HI).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.btn(btns, t("No"), lambda: answer(False)).grid(row=0, column=1, sticky="ew", padx=(4, 0))
         self.scroll_down()
 
-    def _do_actions(self, actions, msg, steps):
+    def _type_countdown(self, n, actions, msg, steps):
+        """Time to click into the right box. AId stays visible (on top) so they can see the count."""
+        if not msg.winfo_exists():
+            return
+        if n > 0:
+            text = t("Click where I should type... {n}", n=n)
+            msg.configure(text=f"{text}\n{steps}")
+            self.set_status(text, (TYPE_WAIT - n) / TYPE_WAIT)
+            self.root.after(1000, lambda: self._type_countdown(n - 1, actions, msg, steps))
+            return
         try:
-            self.ui(self.root.withdraw)  # give focus back to the window they were using
-            time.sleep(0.7)
+            still_here = self.root.focus_get() is not None  # they didn't click anywhere else
+        except Exception:
+            still_here = False
+        msg.configure(text=t("Typing...") + f"\n{steps}")
+        self.set_status(t("Typing..."), BUSY)
+        self.run_bg(lambda: self._do_actions(actions, msg, steps, step_aside=still_here))
+
+    def _do_actions(self, actions, msg, steps, step_aside):
+        """step_aside: hide AId first so the window used before it gets the keys."""
+        try:
+            if step_aside:
+                self.ui(self.root.withdraw)
+                time.sleep(0.7)
             for a in actions:
                 control.run(a)
                 time.sleep(0.3)
-            result = f"Done \u2713\n{steps}"
+            result = t("Done \u2713") + f"\n{steps}"
         except Exception as e:
-            result = f"I couldn't do that ({e}).\n{steps}"
+            result = t("I couldn't do that ({e}).", e=e) + f"\n{steps}"
         finally:
             time.sleep(0.3)
-            self.ui(self.bring_to_front)
-        self.ui(lambda: msg.configure(text=result))
+            if step_aside:
+                self.ui(self.bring_to_front)
+        self.ui(lambda: msg.winfo_exists() and msg.configure(text=result))
+        self.ui(self.idle_status)
 
     def new_chat(self):
         self.on_stop()
-        self.history.clear()
-        self.last_reply = ""
-        for w in self.chat.winfo_children():
-            w.destroy()
-        self.bubbles, self.ai_label = [], None
+        self.chat_rec = chats.Chat()
+        if self.chat_list:
+            self.toggle_chats()
         self.clear_attachment()
-        self.welcome()
+        self.render_chat()
+        self._prewarm_history()
+
+    def _prewarm_history(self):
+        llm, hist = self.llm, list(self.history)
+        if llm and not self.lock.locked():
+            self.run_bg(lambda: llm.prewarm(hist, ""))
+
+    # ---------- earlier chats ----------
+    def toggle_chats(self):
+        """Swap the chat area for the list of saved chats (and back)."""
+        if self.chat_list:
+            self.chat_list.destroy()
+            self.chat_list = None
+            self.chats_btn.configure(text=t("Chats"))
+            self.chat.pack(fill="both", expand=True, padx=12, pady=10)
+            self.scroll_down()
+            return
+        self.chat.pack_forget()
+        self.chats_btn.configure(text=t("Back"))
+        panel = self.chat_list = ctk.CTkScrollableFrame(self.root, fg_color=CARD, corner_radius=14)
+        panel.pack(fill="both", expand=True, padx=12, pady=10)
+        saved = chats.all_chats()
+        if not saved:
+            ctk.CTkLabel(panel, text=t("No saved chats yet."), font=self.f_body, text_color=MUTED).pack(pady=16)
+        labels = []
+        for c in saved:
+            row = ctk.CTkFrame(panel, fg_color=FIELD, corner_radius=12)
+            row.pack(fill="x", pady=4, padx=4)
+            fmt = "%m/%d/%Y  %I:%M %p" if i18n.lang() == "en" else "%d/%m/%Y  %H:%M"
+            shots = sum(1 for m in c.messages if m.get("image"))
+            when = time.strftime(fmt, time.localtime(c.updated)) + (f"  \U0001f5bc {shots}" if shots else "")
+            lab = ctk.CTkLabel(row, text=f"{c.title or '...'}\n{when}", font=self.f_body, text_color=TEXT,
+                               justify="left", anchor="w", fg_color=BLUE if c.id == self.chat_rec.id else FIELD,
+                               corner_radius=10, padx=10, pady=6)
+            lab.pack(side="left", fill="x", expand=True, padx=(4, 0), pady=4)
+            lab.bind("<Button-1>", lambda _e, cid=c.id: self.open_chat(cid))
+            lab._label.configure(cursor="hand2")
+            labels.append(lab)
+            dele = self.btn(row, "\u2715", None, font=self.f_small, width=44)
+            dele.configure(command=lambda cid=c.id, b=dele, r=row: self._delete_chat(cid, b, r))
+            dele.pack(side="right", padx=6, pady=6)
+
+        def wrap(_e=None):
+            w = max(100, panel._parent_canvas.winfo_width() - int(110 * self.scale))
+            for lab in labels:
+                lab._label.configure(wraplength=w)
+        panel._parent_canvas.bind("<Configure>", wrap, add="+")
+        self.root.after_idle(wrap)
+
+    def _delete_chat(self, cid, b, row):
+        """Two clicks: the first turns the button into a red 'Delete?'."""
+        if b.cget("text") == "\u2715":
+            b.configure(text=t("Delete?"), fg_color=RED, hover_color=RED_HI, width=0)
+            return
+        chats.delete(cid)
+        row.destroy()
+        if cid == self.chat_rec.id:
+            self.on_stop()
+            self.chat_rec = chats.Chat()
+            self.render_chat()
+
+    def open_chat(self, cid: str):
+        if self.lock.locked():
+            self.set_status(t("One moment, I'm still busy... (your question is kept below)"))
+            return
+        try:
+            rec = chats.load(cid)
+        except Exception as e:
+            self.set_status(t("Something went wrong: {e}", e=e))
+            return
+        self.on_stop()
+        self.chat_rec = rec
+        self.toggle_chats()
+        self.render_chat()
+        self.scroll_down()
+        self._prewarm_history()  # the AI re-reads the old conversation now, not when they ask
+        self.set_status(t("Opened an earlier chat. Keep talking."))
+
+    def open_languages(self):
+        """All ~200 languages, searchable, in the chat area (like Chats)."""
+        if self.settings_win and self.settings_win.winfo_exists():
+            self.settings_win.destroy()
+        if self.chat_list:
+            self.toggle_chats()
+        self.chat.pack_forget()
+        self.chats_btn.configure(text=t("Back"))
+        panel = self.chat_list = ctk.CTkFrame(self.root, fg_color=CARD, corner_radius=14)
+        panel.pack(fill="both", expand=True, padx=12, pady=10)
+        search = ctk.CTkEntry(panel, font=self.f_body, fg_color=FIELD, text_color=TEXT, border_width=0,
+                              placeholder_text="\U0001f50d " + t("Search"), height=int(SIZES.get(self.cfg["text_size"], 18) * 2.2))
+        search.pack(fill="x", padx=8, pady=8)
+        lst = ctk.CTkScrollableFrame(panel, fg_color="transparent")
+        lst.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        order = i18n.MAIN + sorted((c for c in i18n.LANGS if c not in i18n.MAIN), key=lambda c: i18n.LANGS[c].english)
+        rows = []
+        for c in order:
+            L = i18n.LANGS[c]
+            label = L.own if L.own.lower() == L.english.lower() else f"{L.own}  \u00b7  {L.english}"
+            b = ctk.CTkButton(lst, text=label, font=self.f_body, anchor="w", text_color=TEXT,
+                              fg_color=BLUE if c == i18n.lang() else FIELD, hover_color=GREY_HI, corner_radius=10,
+                              command=lambda c=c: self.set_language(c))
+            rows.append((f"{L.own} {L.english} {c}".lower(), b))
+            b.pack(fill="x", pady=2, padx=2)
+
+        def filt(_e=None):
+            q = search.get().strip().lower()
+            for key, b in rows:
+                b.pack_forget()
+            for key, b in rows:
+                if q in key:
+                    b.pack(fill="x", pady=2, padx=2)
+            lst._parent_canvas.yview_moveto(0)
+        search.bind("<KeyRelease>", filt)
+        self.root.after(100, search.focus_set)
+
+    def _language_pack(self):
+        """For languages the AI or the screen text needs translating: get the translator, translate the
+        screen text once, and get the voice. Shows progress in the background line."""
+        with self.pack_lock:
+            self._language_pack_locked()
+
+    def _language_pack_locked(self):
+        code = i18n.lang()
+        L = i18n.cur()
+        try:
+            if L.nllb and (not i18n.native() or not i18n.ui_ready()):
+                self.tr.load()
+            if not i18n.ui_ready():
+                self.bg_progress(t("Translating the buttons into {lang}...", lang=L.own), None)
+                i18n.translate_ui(self.tr)
+                if i18n.lang() == code:
+                    self.ui(self.rebuild)
+            if self.cfg["speak"]:
+                self.tts._engine()
+        except Exception as e:
+            self.set_status(t("Something went wrong: {e}", e=e))
+        finally:
+            self.bg = None
+            self.idle_status()
+
+    # ---------- language ----------
+    def set_language(self, code: str):
+        if code == i18n.lang():
+            return
+        self.cfg.set("language", code)
+        i18n.set_lang(code)
+        if self.recording:
+            self.recording = False
+            self.run_bg(self.stt.stop_and_transcribe)
+        self.on_stop()
+        self.rebuild()
+        self.run_bg(self._language_pack)
+
+    def rebuild(self):
+        """Every label again in the current language, keeping the chat, typed text and screenshot."""
+        reopen = bool(self.settings_win and self.settings_win.winfo_exists())
+        if reopen:
+            self.settings_win.destroy()
+        typed = self.entry.get("1.0", "end").strip()
+        attached = self.attached
+        # rebuild every label in the new language, keep the chat
+        for w in self.root.winfo_children():
+            if not isinstance(w, tk.Toplevel):
+                w.destroy()
+        self.buttons, self.bar_shown, self.chat_list = [], False, None
+        self._build()
+        self.apply_text_size()
+        self.render_chat()
+        self.entry.insert("1.0", typed)
+        if attached:
+            self.attached = attached
+            self.chip_img.configure(image=self.thumb(attached[2], 90))
+            self.chip.pack(side="bottom", fill="x", pady=(0, 8), after=self.entry.master)
+        self.idle_status()
+        self._prewarm_history()  # new language = new instructions for the AI
+        if reopen:
+            self.open_settings()
 
     # ---------- settings ----------
     def open_settings(self):
@@ -757,7 +1062,7 @@ class App:
             self.settings_win.lift()
             return
         win = self.settings_win = ctk.CTkToplevel(self.root, fg_color=BG)
-        win.title("AId settings")
+        win.title(t("AId settings"))
         win.attributes("-topmost", True)
         try:
             win.attributes("-alpha", ALPHA)
@@ -767,47 +1072,50 @@ class App:
         win.minsize(400, 0)
         win.after(50, win.lift)
 
+        ctk.CTkLabel(win, text=t("Language"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(16, 2), anchor="w")
+        self.lang_picker(win).pack(fill="x", padx=16, pady=(0, 6))
+
         speak = ctk.BooleanVar(value=self.cfg["speak"])
 
         def set_speak():
             self.cfg.set("speak", speak.get())
             if speak.get():
                 self.warm_voice()
-        ctk.CTkSwitch(win, text="Read answers out loud", variable=speak, font=self.f_body, text_color=TEXT,
-                      progress_color=GREEN, command=set_speak).pack(padx=16, pady=(16, 6), anchor="w")
+        ctk.CTkSwitch(win, text=t("Read answers out loud"), variable=speak, font=self.f_body, text_color=TEXT,
+                      progress_color=GREEN, command=set_speak).pack(padx=16, pady=(12, 6), anchor="w")
 
-        ctk.CTkLabel(win, text="Text size", font=self.f_big, text_color=TEXT).pack(padx=16, pady=(12, 2), anchor="w")
-        names = list(SIZES)
+        ctk.CTkLabel(win, text=t("Text size"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(12, 2), anchor="w")
+        names = {t(n): n for n in SIZES}
 
-        def set_size(name):
-            self.cfg.set("text_size", name)
+        def set_size(shown):
+            self.cfg.set("text_size", names[shown])
             self.apply_text_size()
-        size = ctk.CTkSegmentedButton(win, values=names, font=self.f_body, command=set_size,
+        size = ctk.CTkSegmentedButton(win, values=list(names), font=self.f_body, command=set_size,
                                       selected_color=BLUE, selected_hover_color=BLUE_HI)
-        size.set(self.cfg["text_size"] if self.cfg["text_size"] in SIZES else "Normal")
+        size.set(t(self.cfg["text_size"] if self.cfg["text_size"] in SIZES else "Normal"))
         size.pack(fill="x", padx=16, pady=(0, 6))
 
         # ----- advanced, folded away -----
         adv = ctk.CTkFrame(win, fg_color=CARD, corner_radius=12)
-        adv_btn = ctk.CTkButton(win, text="Advanced  ▸", font=self.f_small, fg_color="transparent",
+        adv_btn = ctk.CTkButton(win, text=t("Advanced") + "  ▸", font=self.f_small, fg_color="transparent",
                                 hover_color=GREY, text_color=MUTED, anchor="w", width=10)
         adv_btn.pack(padx=16, pady=6, anchor="w")
 
         def toggle():
             if adv.winfo_ismapped():
                 adv.pack_forget()
-                adv_btn.configure(text="Advanced  ▸")
+                adv_btn.configure(text=t("Advanced") + "  ▸")
             else:
                 adv.pack(fill="x", padx=16, pady=(0, 8), before=close)
-                adv_btn.configure(text="Advanced  ▾")
+                adv_btn.configure(text=t("Advanced") + "  ▾")
         adv_btn.configure(command=toggle)
 
-        ctk.CTkLabel(adv, text="AI model", font=self.f_small, text_color=MUTED).pack(padx=12, pady=(12, 0), anchor="w")
+        ctk.CTkLabel(adv, text=t("AI model"), font=self.f_small, text_color=MUTED).pack(padx=12, pady=(12, 0), anchor="w")
         auto = auto_tier(self.hw)
-        labels = {"auto": f"Automatic ({auto.label})"}
+        labels = {"auto": t("Automatic ({label})", label=t(auto.label))}
         for m in TIERS:
-            note = "" if fit(self.hw, m) is not None else ", may be too big"
-            labels[m.key] = f"{m.label}: {m.need_gb:.0f} GB{note}"
+            note = "" if fit(self.hw, m) is not None else t(", may be too big")
+            labels[m.key] = f"{t(m.label)}: {m.need_gb:.0f} GB{note}"
 
         def set_model(label):
             key = next(k for k, v in labels.items() if v == label)
@@ -826,15 +1134,15 @@ class App:
         info.pack(fill="x", padx=12, pady=(2, 12))
         adv.bind("<Configure>", lambda e: info._label.configure(wraplength=max(100, e.width - int(30 * self.scale))))
 
-        close = self.btn(win, "Close", win.destroy, BLUE, BLUE_HI, height=44)
+        close = self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44)
         close.pack(fill="x", padx=16, pady=(8, 16))
 
     def _info_text(self) -> str:
-        cur = self.llm.model.name if self.llm and self.llm.model else "loading..."
+        cur = self.llm.model.name if self.llm and self.llm.model else t("loading...")
         where = ("GPU" if self.llm.ngl else "CPU") if self.llm else ""
-        return (f"This computer: {self.hw.describe()}\n"
-                f"Kept free for other apps: {self.hw.headroom_gb:.0f} GB\n"
-                f"Now using: {cur} {where}".rstrip())
+        return (t("This computer: {hw}", hw=self.hw.describe()) + "\n"
+                + t("Kept free for other apps: {gb} GB", gb=f"{self.hw.headroom_gb:.0f}") + "\n"
+                + t("Now using: {model}", model=f"{cur} {where}".rstrip()))
 
 
 def run():
