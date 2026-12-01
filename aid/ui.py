@@ -1,5 +1,6 @@
 """Small always-on-top window. Modern flat dark look, big buttons up front, everything else in Settings."""
 import math
+import os
 import platform
 import re
 import subprocess
@@ -10,7 +11,7 @@ import tkinter.font as tkfont
 
 import customtkinter as ctk
 
-from . import chats, control, hardware, i18n, install
+from . import chats, control, hardware, i18n, install, llm, search, tts, update
 from .i18n import t
 from .paths import asset
 from .llm import LLM
@@ -85,6 +86,8 @@ class App:
         if not self.cfg["language"]:
             self.cfg.set("language", i18n.system_lang())
         i18n.set_lang(self.cfg["language"])
+        llm.web = self.cfg["web"]
+        tts.SPEED = self.cfg["voice_speed"]
         self.scale = self._screen_scale()
         self.hw = hardware.detect()
         self.llm = None
@@ -93,6 +96,12 @@ class App:
         self.tr = Translator(self.hw.threads, self.bg_progress)  # only used for languages the AI is weak in
         self.pack_lock = threading.Lock()
         self.chat_rec = chats.Chat()  # saved on disk after the first answer
+        if os.environ.get("AID_RESUME"):  # restarted by an update: same chat as before
+            try:
+                self.chat_rec = chats.load(os.environ.pop("AID_RESUME"))
+            except Exception:
+                pass
+        self.last_active = time.monotonic()
         self.chat_list = None          # the "Chats" panel, when open
         self.last_typing = None        # the AI's latest [TYPE: ...] offer, for "Type it for me"
         self.lock = threading.Lock()  # held while loading or answering
@@ -115,6 +124,10 @@ class App:
         self.dock()
         self.root.bind("<Configure>", self._on_resize)
         self._listen_for_second_launch()
+        self.root.bind_all("<Key>", self._touch, add="+")
+        self.root.bind_all("<Button>", self._touch, add="+")
+        if update.enabled():
+            self.run_bg(self._updates)
         self.reload_model()
 
     @property
@@ -506,6 +519,36 @@ class App:
                     return
         self.run_bg(loop)
 
+    # ---------- updates ----------
+    UPDATE_IDLE = 15 * 60  # restart into a new version only after this long untouched
+
+    def _touch(self, _e=None):
+        self.last_active = time.monotonic()
+
+    def _updates(self):
+        """Check GitHub now and then; download quietly; restart into the new version when nobody's using AId."""
+        time.sleep(60)
+        while True:
+            try:
+                update.check()
+            except Exception:
+                pass  # offline or GitHub busy: next time
+            if update.staged():
+                self.ui(self._restart_when_idle)
+            time.sleep(update.CHECK_EVERY)
+
+    def _restart_when_idle(self):
+        idle = time.monotonic() - self.last_active >= self.UPDATE_IDLE
+        busy = self.lock.locked() or self.recording or self.entry.get("1.0", "end").strip() or self.attached
+        if not idle or busy:
+            self.root.after(60_000, self._restart_when_idle)
+            return
+        self.set_status(t("Updating AId..."), BUSY)
+        self.tts.stop()
+        if update.install_staged(self.chat_rec.id if self.chat_rec.messages else ""):
+            self.root.destroy()
+            os._exit(0)
+
     # ---------- model ----------
     def reload_model(self):
         self.cancel = True
@@ -679,6 +722,27 @@ class App:
         rec = self.chat_rec
         self.run_bg(lambda: self._answer(text, uri, shot, rec))
 
+    def _search(self, query: str):
+        """Search in the background while the user watches the sources go by. -> (text for the AI, sites)"""
+        self.set_status(t("Searching the web: {q}", q=query), BUSY)
+        head = t("Searching the web...")
+        self.ui(lambda: self.stream_to_ai(head))
+        sites: list = []
+
+        def seen(src):
+            if src.site not in sites:
+                sites.append(src.site)
+            self.set_status(t("Reading {site}...", site=src.site), BUSY)
+            self.ui(lambda txt=head + "\n" + "\n".join("  • " + x for x in sites[-6:]): self.stream_to_ai(txt))
+        try:
+            found = search.gather(query, seen, lambda: self.cancel)
+        except Exception:
+            found = []
+        if not found:
+            return ("(The web search found nothing; maybe there is no internet. Answer from what you know "
+                    "and say it may be out of date.)"), []
+        return search.as_context(query, found), sites
+
     def _answer(self, text: str, uri, shot, rec):
         try:
             self.set_status(t("Looking at your screen...") if uri else t("Thinking..."), BUSY)
@@ -688,36 +752,50 @@ class App:
             from_en = lambda s: self.tr(s, "eng_Latn", L.nllb)
             asked_en = to_en(text) if pivot else text
             speak = self.cfg["speak"]
-            if speak:
-                self.tts.begin()  # voice starts on the first finished sentence
-            reply, spoken, done_en, done_out = "", 0, 0, ""
-            for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel):
-                if not reply:
-                    self.set_status(t("Answering..."), BUSY)
-                reply += tok
-                shown = control.visible(reply)  # action tags are hidden, not read aloud
-                if pivot:  # translate each finished sentence as it arrives
-                    ends = [m.end() for m in SENTENCE_END.finditer(shown, done_en)]
-                    if not ends:
-                        continue
-                    done_out = (done_out + " " + from_en(shown[done_en:ends[-1]])).strip()
-                    done_en = ends[-1]
-                    shown = done_out
-                if speak and len(shown) > spoken:
-                    self.tts.feed(shown[spoken:])
-                    spoken = len(shown)
-                self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
+            web = self.cfg["web"]
+            found, sites = None, []
+            if web and search.wants(asked_en):  # clearly about something current: don't wait for the AI to ask
+                found, sites = self._search(asked_en)
+            while True:
+                if speak:
+                    self.tts.begin()  # voice starts on the first finished sentence
+                reply, spoken, done_en, done_out, again = "", 0, 0, "", None
+                for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel, found):
+                    if not reply:
+                        self.set_status(t("Answering..."), BUSY)
+                    reply += tok
+                    if web and found is None and (m := search.TAG.search(reply)):  # the AI wants to look it up
+                        again = m.group(1).strip() or asked_en
+                        break
+                    shown = control.visible(reply)  # action tags are hidden, not read aloud
+                    if pivot:  # translate each finished sentence as it arrives
+                        ends = [m.end() for m in SENTENCE_END.finditer(shown, done_en)]
+                        if not ends:
+                            continue
+                        done_out = (done_out + " " + from_en(shown[done_en:ends[-1]])).strip()
+                        done_en = ends[-1]
+                        shown = done_out
+                    if speak and len(shown) > spoken:
+                        self.tts.feed(shown[spoken:])
+                        spoken = len(shown)
+                    self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
+                if again is None or self.cancel:
+                    break
+                self.tts.stop()  # drop anything said before the search; answer again with the results
+                found, sites = self._search(again)
             final = done_out if pivot and self.cancel else control.visible(reply)
             if pivot and not self.cancel:
                 final = (done_out + " " + from_en(final[done_en:])).strip()
                 if speak and len(final) > spoken:
                     self.tts.feed(final[spoken:])
-                self.ui(lambda r=final: self.stream_to_ai(r or "..."))
             if speak:
                 self.tts.stop() if self.cancel else self.tts.end()
+            shown = final + ("\n\n" + t("Sources: {list}", list=", ".join(sites[:4])) if final and sites else "")
+            if final:
+                self.ui(lambda r=shown: self.stream_to_ai(r))
             asked = " ".join([m["content"] for m in rec.history[-2:] if m["role"] == "user"] + [asked_en])
             strict = pivot or i18n.lang() in control.TYPE_WORDS_FOR
-            actions = [] if self.cancel else control.parse(reply, asked, strict)
+            actions = [] if self.cancel else control.parse(reply, asked, strict, asked_en)
             if actions:
                 if rec is self.chat_rec:
                     self.last_typing = next((a for a in actions if a.kind == "type"), self.last_typing)
@@ -727,11 +805,12 @@ class App:
             else:
                 said = asked_en + ("\n(I shared a screenshot of my screen.)" if uri else "")
                 rec.add("user", text, said, shot)  # the AI gets text only; the picture stays on screen
-                rec.add("assistant", final if pivot else control.visible(reply), reply)
+                rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) == "SEARCH" else m.group(0), reply))
                 rec.save()
         except Exception as e:
             self.set_status(t("Something went wrong: {e}", e=e))
         finally:
+            self.last_active = time.monotonic()
             self.lock.release()
             self.idle_status()
 
@@ -1101,6 +1180,32 @@ class App:
                 self.warm_voice()
         ctk.CTkSwitch(win, text=t("Read answers out loud"), variable=speak, font=self.f_body, text_color=TEXT,
                       progress_color=GREEN, command=set_speak).pack(padx=16, pady=(12, 6), anchor="w")
+
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(2, 6))
+        speed_lab = ctk.CTkLabel(row, font=self.f_body, text_color=TEXT, anchor="w")
+        speed_lab.pack(side="left")
+        fmt = lambda v: t("Voice speed") + f": {v:g}×"
+        speed_lab.configure(text=fmt(self.cfg["voice_speed"]))
+
+        def set_speed(v):
+            v = round(v * 4) / 4  # 0.25 steps
+            speed_lab.configure(text=fmt(v))
+            if v != self.cfg["voice_speed"]:
+                self.cfg.set("voice_speed", v)
+                tts.SPEED = v
+        slider = ctk.CTkSlider(row, from_=0.25, to=3.0, number_of_steps=11, command=set_speed,
+                               button_color=BLUE, button_hover_color=BLUE_HI, progress_color=BLUE)
+        slider.set(self.cfg["voice_speed"])
+        slider.pack(side="left", fill="x", expand=True, padx=(10, 0))
+
+        web = ctk.BooleanVar(value=self.cfg["web"])
+
+        def set_web():
+            self.cfg.set("web", web.get())
+            llm.web = web.get()
+        ctk.CTkSwitch(win, text=t("Search the web for up-to-date answers"), variable=web, font=self.f_body,
+                      text_color=TEXT, progress_color=GREEN, command=set_web).pack(padx=16, pady=(6, 6), anchor="w")
 
         ctk.CTkLabel(win, text=t("Text size"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(12, 2), anchor="w")
         names = {t(n): n for n in SIZES}

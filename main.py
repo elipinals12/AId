@@ -28,6 +28,11 @@ def main():
             pass
         return
     install.self_install()
+    from aid import update
+
+    if update.install_staged(os.environ.get("AID_RESUME", "")):  # downloaded last time: start the new version
+        return
+    update.cleanup()
     from aid.ui import run
     run()
 

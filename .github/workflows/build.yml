@@ -37,6 +37,10 @@ jobs:
           # prebuilt CPU wheel on Windows (avoid compiling); macOS wheel includes Metal
           pip install llama-cpp-python --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
           pip install -r requirements.txt pyinstaller
+      - name: Stamp version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: echo "VERSION = \"${GITHUB_REF_NAME#v}\"" > aid/version.py  # the app compares this to the latest release
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -76,6 +80,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install llama-cpp-python --no-binary llama-cpp-python
           pip install -r requirements.txt pyinstaller
+      - name: Stamp version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: echo "VERSION = \"${GITHUB_REF_NAME#v}\"" > aid/version.py  # the app compares this to the latest release
       - name: Build
         run: python build.py && cd dist && tar czf AId-linux.tar.gz AId
       - uses: actions/upload-artifact@v4

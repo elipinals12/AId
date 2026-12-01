@@ -4,6 +4,7 @@ Text turns use our own ChatML prompt -> llama.cpp reuses its cache for the match
 (whole conversation so far), so replies start almost instantly. Turns with a screenshot go through
 the vision handler, which has to re-read everything once.
 """
+import datetime
 import gc
 import platform
 import threading
@@ -30,7 +31,7 @@ AId: Please press the green {yes} button and I'll do it right away.
 User: hi, I'm Tom
 AId: Hi Tom! How can I help you today?
 User: what is a browser?
-AId: A browser is the app you use to visit websites, like Chrome, Edge or Safari.""",
+AId: A browser is the app you use to visit websites, like Chrome, Edge or Safari.{search}""",
     "es": """User: ¿cómo copio el texto que seleccioné?
 AId: Pulsa Ctrl y C a la vez. O pulsa {yes} y lo hago por ti.
 [KEYS: ctrl+c]
@@ -43,7 +44,7 @@ AId: Pulsa el botón verde {yes} y lo hago enseguida.
 User: hola, me llamo Tomás
 AId: ¡Hola, Tomás! ¿En qué te puedo ayudar?
 User: ¿qué es un navegador?
-AId: Un navegador es la aplicación para visitar páginas web, como Chrome, Edge o Safari.""",
+AId: Un navegador es la aplicación para visitar páginas web, como Chrome, Edge o Safari.{search}""",
     "fr": """User: comment copier le texte que j'ai sélectionné ?
 AId: Appuyez sur Ctrl et C en même temps. Ou appuyez sur {yes} et je le fais pour vous.
 [KEYS: ctrl+c]
@@ -56,13 +57,28 @@ AId: Appuyez sur le bouton vert {yes} et je le fais tout de suite.
 User: bonjour, je m'appelle Thomas
 AId: Bonjour Thomas ! Comment puis-je vous aider ?
 User: c'est quoi un navigateur ?
-AId: Un navigateur est l'application pour aller sur des sites web, comme Chrome, Edge ou Safari.""",
+AId: Un navigateur est l'application pour aller sur des sites web, comme Chrome, Edge ou Safari.{search}""",
 }
+SEARCH_EXAMPLE = {  # only when web search is on
+    "en": "\nUser: will it rain tomorrow?\nAId: [SEARCH: rain forecast tomorrow]\nUser: who is the president of France now?\nAId: [SEARCH: current president of France]",
+    "es": "\nUser: ¿va a llover mañana?\nAId: [SEARCH: pronóstico lluvia mañana]\nUser: ¿quién es el presidente de Francia ahora?\nAId: [SEARCH: presidente actual de Francia]",
+    "fr": "\nUser: est-ce qu'il va pleuvoir demain ?\nAId: [SEARCH: prévisions pluie demain]\nUser: qui est le président de la France maintenant ?\nAId: [SEARCH: président actuel de la France]",
+}
+web = True  # set from the "Search the web" setting
 HINT = {"es": "\n(Responde en español.)", "fr": "\n(Réponds en français.)"}  # small models drift to English
 
 
 def system_prompt() -> str:
     code, lang, yes = i18n.lang(), i18n.english_name(), i18n.t("Yes, do it")
+    ex = code if code in EXAMPLES else "en"
+    today = datetime.date.today().strftime("%A %d %B %Y")
+    if web:
+        net = ("- You can search the internet. When the answer depends on anything that changes or that you are not sure "
+               "of (news, weather, prices, scores, opening hours, dates of events, who holds a job now, newest versions), "
+               "reply with ONLY a search tag and nothing else, then wait:\n  [SEARCH: a few search words]\n"
+               "  You then get the results and answer from them. Don't search for simple computer help you already know.")
+    else:
+        net = "- You cannot use the internet, so you don't know news, weather or prices."
     if i18n.native():
         lang_rule = f"- The user speaks {lang}. Always reply in {lang}."
     else:  # translated both ways
@@ -73,7 +89,9 @@ def system_prompt() -> str:
     return f"""You are AId, a friendly helper app on the user's {OS_NAME} computer. The user is not technical; many are older or new to computers.
 
 About you:
-- You are a window at the side of their screen, running privately on this computer. You cannot browse the internet, so you don't know news, weather or prices.
+- You are a window at the side of their screen, running privately on this computer.
+- Today is {today}.
+{net}
 - The user types or speaks to you. Speech is turned into text, so small word mistakes are possible. If asked "can you hear me?", say yes.
 - Your replies are shown and read aloud.
 - When they press "{i18n.t('Show my screen')}", you also get a picture of their screen. Describe only what you can see.
@@ -85,12 +103,13 @@ About you:
 - After they press the button they get a few seconds to click the box where it should go, then you type it.
 
 Examples:
-{EXAMPLES.get(code, EXAMPLES["en"]).format(yes=yes)}
+{EXAMPLES[ex].format(yes=yes, search=SEARCH_EXAMPLE[ex] if web else "")}
 
 Rules:
 {lang_rule}
 - Be short: 1 to 3 sentences, or up to 4 numbered steps. Plain words, no markdown.
-- If a shortcut or typing does the task, explain it in one line AND add the tag.
+- Tags are rare. Add one ONLY when the user asked how to do a task on the computer and a shortcut or typing really does it: explain it in one line AND add the tag.
+- Never add a tag to greetings, small talk, thanks or general questions. Most replies have no tag.
 - Never say you already did something; only the button does it.
 - Never suggest the terminal, commands or code. Never ask for passwords or bank details.
 - If unsure, say so and ask one simple question.
@@ -204,7 +223,11 @@ class LLM:
         return prompt
 
     def chat(self, history: list[dict], user_text: str, image_uri: Optional[str],
-             cancelled: Callable[[], bool]) -> Iterator[str]:
+             cancelled: Callable[[], bool], found: Optional[str] = None) -> Iterator[str]:
+        """found: web search results for this question (goes after the question, so the cached prefix holds)."""
+        if found:
+            user_text += (f"\n\n{found}\n\n(Answer my question above from these search results, in plain words. "
+                          f"Say which website it came from. Don't search again. If the results don't answer it, say so.)")
         with self.mutex:
             if image_uri:  # vision handler path
                 messages = [{"role": "system", "content": system_prompt()}, *self._fit_history(history, True),

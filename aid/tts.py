@@ -16,7 +16,43 @@ from . import i18n
 from .paths import SYSTEM
 
 KOKORO = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
-SPEED = 1.0
+SPEED = 1.0  # set from the "Voice speed" setting (0.25 - 3)
+NATIVE_SPEED = (0.5, 2.0)  # what the voice models do well (Kokoro's hard limit); the rest is stretched after
+
+
+def split_speed() -> tuple[float, float]:
+    """(speed the model makes, extra stretch afterwards)."""
+    lo, hi = NATIVE_SPEED
+    native = min(hi, max(lo, SPEED))
+    return native, SPEED / native
+
+
+def stretch(x, rate: int, f: float):
+    """Speed up (f > 1) or slow down audio without changing the pitch (WSOLA)."""
+    import numpy as np
+
+    if abs(f - 1) < 0.01 or len(x) < rate // 10:
+        return x
+    n = int(rate * 0.03)
+    hop = n // 2
+    tol = n // 4
+    win = np.hanning(n).astype(np.float32)
+    frames = int((len(x) / f - n) / hop)
+    out = np.zeros(frames * hop + n, np.float32)
+    norm = np.zeros_like(out)
+    x = np.concatenate([np.zeros(tol, np.float32), x.astype(np.float32), np.zeros(n + tol, np.float32)])
+    prev = tol
+    for k in range(max(0, frames)):
+        p = tol + int(k * hop * f)
+        if k:
+            want = x[prev + hop: prev + hop + n]  # natural continuation of the last piece
+            seg = x[p - tol: p + tol + n]
+            if len(seg) == 2 * tol + n and len(want) == n:
+                p += int(np.argmax(np.correlate(seg, want, "valid"))) - tol
+        out[k * hop: k * hop + n] += x[p: p + n] * win
+        norm[k * hop: k * hop + n] += win
+        prev = p
+    return out / np.maximum(norm, 1e-3)
 
 _END = re.compile(r"(.+?[.!?:;])(\s+|$)|(.+?)\n+", re.S)  # sentence or line, then whitespace
 
@@ -40,7 +76,9 @@ class _Neural:
 
     def synth(self, sentence: str, lang: str):
         voice, code = i18n.KOKORO[lang]
-        return self.k.create(sentence, voice=voice, speed=SPEED, lang=code)
+        native, extra = split_speed()
+        samples, rate = self.k.create(sentence, voice=voice, speed=native, lang=code)
+        return stretch(samples, rate, extra), rate
 
     def play(self, audio, alive: Callable[[], bool]) -> None:
         import sounddevice as sd
@@ -97,12 +135,12 @@ class _Piper(_Neural):
         ids += self.ids["$"]
         inf = self.cfg.get("inference", {})
         feed = {"input": np.array([ids], np.int64), "input_lengths": np.array([len(ids)], np.int64),
-                "scales": np.array([inf.get("noise_scale", 0.667), inf.get("length_scale", 1.0) / SPEED,
+                "scales": np.array([inf.get("noise_scale", 0.667), inf.get("length_scale", 1.0) / split_speed()[0],
                                     inf.get("noise_w", 0.8)], np.float32)}
         if "sid" in self.inputs:
             feed["sid"] = np.array([0], np.int64)
         audio = self.sess.run(None, feed)[0].squeeze()
-        return audio.astype(np.float32), self.rate
+        return stretch(audio.astype(np.float32), self.rate, split_speed()[1]), self.rate
 
 
 def _espeak(voice: str):
@@ -119,7 +157,7 @@ class _OSVoice:
     """Fallback: Windows SAPI via PowerShell, macOS `say`, Linux espeak-ng / spd-say."""
     name = "basic"
     _WIN_PS = ("Add-Type -AssemblyName System.Speech;"
-               "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$s.Rate=-1;"
+               "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$s.Rate=[int]$env:AID_RATE;"
                "$s.Speak([Console]::In.ReadToEnd())")
 
     def __init__(self):
@@ -142,8 +180,17 @@ class _OSVoice:
         text, lang = item
         if not self.cmd or not alive():
             return
+        import math
+
         kw = {"creationflags": 0x08000000} if SYSTEM == "Windows" else {}
-        cmd = self.cmd
+        cmd = list(self.cmd)
+        if SYSTEM == "Windows":  # SAPI rate -10..10, roughly 3x per 10 steps
+            kw["env"] = dict(__import__("os").environ,
+                             AID_RATE=str(max(-10, min(10, round(-1 + 10 * math.log(SPEED, 3))))))
+        elif cmd[0] in ("say", "espeak-ng"):
+            cmd[2] = str(int(int(cmd[2]) * SPEED))
+        elif cmd[0] == "spd-say":
+            cmd[3] = str(max(-100, min(100, round(-20 + 100 * math.log(SPEED, 3)))))
         if cmd[0] == "espeak-ng":
             cmd = cmd[:1] + ["-v", lang] + cmd[1:]
         if cmd[0] == "spd-say":

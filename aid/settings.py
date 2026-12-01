@@ -6,6 +6,8 @@ from .paths import config_dir
 DEFAULTS = {
     "language": "",        # "en" / "es" / "fr"; "" = take the computer's language on first launch
     "speak": True,         # read answers aloud
+    "voice_speed": 1.0,    # 0.25 - 3, in 0.25 steps
+    "web": True,           # search the web when a question needs fresh facts
     "text_size": "Normal", # Small / Normal / Large / Extra large
     "model": "auto",       # "auto" or a tier key from models.TIERS
     "side": "right",       # window docked to the left or right edge of the screen

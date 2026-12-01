@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from .i18n import t
 
 MAC = platform.system() == "Darwin"
-TAG = re.compile(r"\[(TYPE|KEYS):\s*(.*?)\]", re.S)
-PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?)?(:[^\]]*)?$")  # tag still being written
+TAG = re.compile(r"\[(TYPE|KEYS|SEARCH):\s*(.*?)\]", re.S)  # SEARCH: handled by search.py, never shown
+PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?|S(E(A(R(C(H)?)?)?)?)?)?(:[^\]]*)?$")  # tag still being written
 
 KEY_ALIASES = {
     "control": "ctrl", "cmd": "command", "win": "win", "windows": "win", "super": "win",
@@ -62,16 +62,29 @@ ASKED_TO_TYPE = re.compile(r"\b(type|typ|write|enter|fill|put|paste|spell"      
 TYPE_WORDS_FOR = {"en", "es", "fr", "de", "pt", "it", "nl"}  # other languages: not checked (the card still asks)
 
 
-def parse(reply: str, user_text: str = "", strict: bool = True) -> list[Action]:
-    """Actions from the reply. Typing is only offered if the user asked for something to be typed
+CHIT_CHAT = re.compile(r"^\W*(hi|hello|hey|hiya|yo|good (morning|afternoon|evening|night)|thanks?( you)?|thank u|ok(ay)?|"
+                       r"bye|goodbye|cool|great|nice|yes|no|hola|buenas|buenos días|gracias|adiós|bonjour|salut|"
+                       r"bonsoir|merci|au revoir|d'accord|oui|non|sí)\b[\w\s,'’]{0,25}\W*$", re.I)
+LONE_KEYS = {"enter", "tab", "space", "escape", "backspace", "delete", "up", "down", "left", "right",
+             "home", "end", "pageup", "pagedown"}
+
+
+def parse(reply: str, user_text: str = "", strict: bool = True, current: str = "") -> list[Action]:
+    """Actions from the reply. Offered rarely: never for a greeting or small talk (current = this message),
+    a lone key like Enter only if the user named it, typing only if the user asked for something to be typed
     (checked when strict and we know the words for 'type' in their language)."""
     out = []
+    if current and CHIT_CHAT.match(current.strip()):
+        return out
     may_type = not strict or not user_text or bool(ASKED_TO_TYPE.search(user_text))
     for kind, val in TAG.findall(reply):
         val = val.strip()
         if kind == "TYPE" and val and len(val) <= 2000 and may_type:
             out.append(Action("type", val))
         elif kind == "KEYS" and (keys := parse_keys(val)):
+            if len(keys) == 1 and keys[0] in LONE_KEYS and user_text and \
+                    not re.search(rf"\b{keys[0]}\b", user_text, re.I):  # "press Enter" offered out of nowhere
+                continue
             out.append(Action("keys", keys))
     return out[:5]
 

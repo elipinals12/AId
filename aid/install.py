@@ -29,12 +29,17 @@ def single_instance() -> bool:
         return False
 
 
-def _relaunch(cmd: list[str]) -> None:
+def start(cmd: list[str]) -> None:
+    """Start another copy of AId (detached) and hand it the one-window lock. Caller then exits."""
     env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")  # child unpacks fresh, not into our temp dir
     kw = {"creationflags": 0x00000008 | 0x00000200} if SYSTEM == "Windows" else {"start_new_session": True}
     if _lock:
         _lock.close()  # let the relaunched copy take the lock
     subprocess.Popen(cmd, env=env, close_fds=True, **kw)
+
+
+def _relaunch(cmd: list[str]) -> None:
+    start(cmd)
     sys.exit(0)
 
 
