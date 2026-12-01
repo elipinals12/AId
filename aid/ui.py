@@ -153,7 +153,23 @@ class App:
         m = f.metrics()
         em = abs(tkfont.Font.cget(f, "size"))  # real pixels (CTkFont.cget returns its unscaled size)
         cap = 0.71 * em                         # cap height of typical sans fonts (Helvetica/Arial/Segoe)
-        lab.grid_configure(pady=(max(0, round(m["descent"] - m["ascent"] + cap)), 0))
+        shift = round(m["ascent"] - m["descent"] - cap)  # >0: caps sit low -> pad below; <0: sit high -> pad above
+        lab.grid_configure(pady=(max(0, -shift), max(0, shift)))
+
+    def _wrap(self, b):
+        """Buttons whose width comes from the layout: wrap long text (big text size, narrow window,
+        long translations) onto two lines instead of cutting it off."""
+        lab = getattr(b, "_text_label", None)
+        if lab is None:
+            return b
+        lab.configure(justify="center")
+
+        def fit(e):
+            w = max(20, e.width - int(28 * self.scale))
+            if lab.cget("wraplength") != w:
+                lab.configure(wraplength=w)
+        b.bind("<Configure>", fit, add="+")
+        return b
 
     def _build(self):
         r = self.root
@@ -162,14 +178,17 @@ class App:
         # status line + loading bar
         self.top = top = ctk.CTkFrame(r, fg_color="transparent")
         top.pack(fill="x", padx=pad, pady=(pad, 0))
-        self.settings_btn = self.btn(top, t("Settings"), self.open_settings, font=self.f_small)
-        self.settings_btn.pack(side="right")
+        # grid, not pack: in a narrow window the buttons share the width and wrap instead of being cut off
+        top.grid_columnconfigure((0, 1, 3), weight=1)
+        top.grid_columnconfigure(2, weight=0)
+        self.new_btn = self._wrap(self.btn(top, t("New chat"), self.new_chat, font=self.f_small))
+        self.new_btn.grid(row=0, column=0, sticky="nsew")
+        self.chats_btn = self._wrap(self.btn(top, t("Chats"), self.toggle_chats, font=self.f_small))
+        self.chats_btn.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
         self.flip_btn = self.btn(top, "\u25c0", self.flip, font=self.f_small, width=44)
-        self.flip_btn.pack(side="right", padx=(0, 8))
-        self.new_btn = self.btn(top, t("New chat"), self.new_chat, font=self.f_small)
-        self.new_btn.pack(side="left")
-        self.chats_btn = self.btn(top, t("Chats"), self.toggle_chats, font=self.f_small)
-        self.chats_btn.pack(side="left", padx=(8, 0))
+        self.flip_btn.grid(row=0, column=2, sticky="ns", padx=8)
+        self.settings_btn = self._wrap(self.btn(top, t("Settings"), self.open_settings, font=self.f_small))
+        self.settings_btn.grid(row=0, column=3, sticky="nsew")
         self.status = ctk.CTkLabel(r, text=t("Starting..."), font=self.f_small, text_color=MUTED,
                                    anchor="w", justify="left")
         self.status.pack(fill="x", padx=pad + 2, pady=(6, 0))
@@ -185,15 +204,15 @@ class App:
         row2 = ctk.CTkFrame(bottom, fg_color="transparent")
         row2.pack(side="bottom", fill="x", pady=(8, 0))
         row2.grid_columnconfigure((0, 1), weight=1, uniform="b")
-        self.type_btn = self.btn(row2, t("Type it for me"), self.on_type)
+        self.type_btn = self._wrap(self.btn(row2, t("Type it for me"), self.on_type))
         self.type_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.stop_btn = self.btn(row2, t("Stop"), self.on_stop)
+        self.stop_btn = self._wrap(self.btn(row2, t("Stop"), self.on_stop))
         self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.talk_btn = self.btn(bottom, t("Talk"), self.on_talk, GREEN, GREEN_HI)
+        self.talk_btn = self._wrap(self.btn(bottom, t("Talk"), self.on_talk, GREEN, GREEN_HI))
         self.talk_btn.pack(side="bottom", fill="x", pady=(8, 0))
 
-        self.screen_btn = self.btn(bottom, t("Show my screen"), self.on_screen, BLUE, BLUE_HI)
+        self.screen_btn = self._wrap(self.btn(bottom, t("Show my screen"), self.on_screen, BLUE, BLUE_HI))
         self.screen_btn.pack(side="bottom", fill="x", pady=(8, 0))
 
         # multi-line input that wraps; Enter sends, Shift+Enter = new line
@@ -1308,7 +1327,7 @@ class App:
         info.pack(fill="x", padx=12, pady=(2, 12))
         adv.bind("<Configure>", lambda e: info._label.configure(wraplength=max(100, e.width - int(30 * self.scale))))
 
-        close = self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44)
+        close = self._wrap(self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44))
         close.pack(side="bottom", fill="x", padx=16, pady=(8, 16), before=body)  # always visible
 
         def fit():  # as tall as the settings need, but never taller than the screen
