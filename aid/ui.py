@@ -7,7 +7,6 @@ import subprocess
 import threading
 import time
 import tkinter as tk
-import tkinter.font as tkfont
 
 import customtkinter as ctk
 
@@ -23,7 +22,6 @@ from .tts import TTS
 
 SENTENCE_END = re.compile(r"[.!?:;](?=\s)|\n")  # where a streamed English answer can be translated
 SILENCE_SEND = 5.0  # seconds of quiet that ends a Talk turn
-TYPE_WAIT = 5       # seconds to click into the right box before AId types
 SIZES = {"Small": 13, "Normal": 15, "Large": 19, "Extra large": 24}  # body text, before screen scaling
 ALPHA = 0.95          # slight see-through
 
@@ -147,7 +145,8 @@ class App:
                 pass
         self.last_active = time.monotonic()
         self.chat_list = None          # the "Chats" panel, when open
-        self.last_typing = None        # the AI's latest [TYPE: ...] offer, for "Type it"
+        self.acting = False            # pressing keys / typing right now (mic stays shut)
+        self.pending_yes = None        # consent card waiting for a spoken/typed "yes" or "no"
         self.lock = threading.Lock()  # held while loading or answering
         self.cancel = False
         self.recording = False
@@ -218,11 +217,8 @@ class App:
 
         row2 = ctk.CTkFrame(bottom, fg_color="transparent")
         row2.pack(side="bottom", fill="x", pady=(8, 0))
-        row2.grid_columnconfigure((0, 1), weight=1, uniform="b")
-        self.type_btn = self.btn(row2, t("Type it"), self.on_type)
-        self.type_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.stop_btn = self.btn(row2, t("Stop"), self.on_stop)
-        self.stop_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self.stop_btn.pack(fill="x")
 
         self.talk_btn = self.btn(bottom, t("Talk"), self.on_talk, PURPLE, PURPLE_HI)
         self.talk_btn.pack(side="bottom", fill="x", pady=(8, 0))
@@ -241,6 +237,7 @@ class App:
         self.entry.bind("<KP_Enter>", self._enter)
 
         self.entry.bind("<KeyRelease>", lambda _e: self.schedule_prewarm())
+        self.entry.bind("<KeyPress>", self._typing, add="+")
         # grow with the text (typed, spoken or pasted) and when re-wrapped by a width change
         self.entry_lines = 0
         self.entry._textbox.bind("<<Modified>>", self._entry_changed)
@@ -274,12 +271,12 @@ class App:
         box = ctk.CTkFrame(parent, fg_color="transparent")
         codes = list(dict.fromkeys(i18n.MAIN + [i18n.lang()]))
         names = {i18n.name(c): c for c in codes}
-        pick = ctk.CTkSegmentedButton(box, values=list(names), font=self.f_small,
+        pick = ctk.CTkSegmentedButton(box, values=list(names), font=self.f_body,
                                       selected_color=BLUE, selected_hover_color=BLUE_HI,
                                       command=lambda n: self.set_language(names[n]))
         pick.set(i18n.name())
         pick.pack()
-        ctk.CTkButton(box, text=t("More languages") + " \u25b8", font=self.f_small, fg_color="transparent",
+        ctk.CTkButton(box, text=t("More languages") + " \u25b8", font=self.f_body, fg_color="transparent",
                       hover_color=GREY, text_color=MUTED, width=10,
                       command=self.open_languages).pack(pady=(4, 0))
         return box
@@ -293,11 +290,6 @@ class App:
             self.welcome()
         for m in self.chat_rec.messages:
             self.bubble(m["text"], m["role"] == "user", m.get("image"))
-        self.last_typing = None
-        for m in self.chat_rec.messages:
-            if m["role"] == "assistant":
-                self.last_typing = next((a for a in control.parse(m["content"]) if a.kind == "type"),
-                                        self.last_typing)
 
     def thumb(self, img, width: int):
         h = max(1, int(img.height * width / img.width))
@@ -411,7 +403,7 @@ class App:
         self.entry_lines = 0  # force a re-measure with the new font
         self.root.after_idle(self._grow_entry)
         self.talk_btn.configure(height=int(s * 2.4))
-        for b in (self.type_btn, self.stop_btn, self.screen_btn):
+        for b in (self.stop_btn, self.screen_btn):
             b.configure(height=int(s * 1.9))
         self.root.after_idle(self._rewrap)
 
@@ -570,7 +562,7 @@ class App:
 
     def _restart_when_idle(self):
         idle = time.monotonic() - self.last_active >= self.UPDATE_IDLE
-        busy = self.lock.locked() or self.recording or self.entry.get("1.0", "end").strip() or self.attached
+        busy = self.lock.locked() or self._talking() or self.entry.get("1.0", "end").strip() or self.attached
         if not idle or busy:
             self.root.after(60_000, self._restart_when_idle)
             return
@@ -606,6 +598,7 @@ class App:
                     self.set_status(t("Couldn't start ({e}). Check internet and disk space, then click here.", e=e))
                     return
             self.idle_status()
+            self.ui(self._auto_listen)
             self.run_bg(lambda: self._prefetch(gen))
         self.set_status(t("Getting ready..."), BUSY)
         self.run_bg(work)
@@ -655,7 +648,7 @@ class App:
         self.idle_status()
 
     def _swap(self, gen: int):
-        while self.recording or self.lock.locked():  # never interrupt them
+        while self._talking() or self.lock.locked():  # never interrupt them
             time.sleep(1)
         with self.lock:
             if gen != self.load_gen:
@@ -736,6 +729,12 @@ class App:
         self.tts.stop()
 
     def ask(self, text: str):
+        if self.pending_yes:
+            answer, self.pending_yes = self.pending_yes, None
+            yes = bool(control.YES.match(text))
+            answer(yes)
+            if yes or control.NO.match(text):
+                return
         if not self.llm or not self.lock.acquire(blocking=False):
             self.set_status(t("One moment, I'm still busy... (your question is kept below)"))
             self.entry.delete("1.0", "end")  # don't lose what they typed or said
@@ -776,6 +775,8 @@ class App:
 
     def _look(self):
         """Screenshot for the AI's [LOOK]: hide, grab, come back. From a background thread."""
+        if not self._may_look():
+            return None
         done, box = threading.Event(), {}
 
         def grab():
@@ -867,17 +868,17 @@ class App:
                 final = (done_out + " " + from_en(final[done_en:])).strip()
                 if speak and len(final) > spoken:
                     self.tts.feed(final[spoken:])
+            asked = " ".join([m["content"] for m in rec.history[-2:] if m["role"] == "user"] + [asked_en])
+            strict = pivot or i18n.lang() in control.TYPE_WORDS_FOR
+            actions = [] if self.cancel else control.parse(reply, asked, strict, asked_en)
+            if speak and actions and not self.cfg["allow_keys"]:
+                self.tts.feed(" " + t("Should I do it? Say yes or no."))
             if speak:
                 self.tts.stop() if self.cancel else self.tts.end()
             shown = final + ("\n\n" + t("Sources: {list}", list=", ".join(sites[:4])) if final and sites else "")
             if final:
                 self.ui(lambda r=shown: self.stream_to_ai(r))
-            asked = " ".join([m["content"] for m in rec.history[-2:] if m["role"] == "user"] + [asked_en])
-            strict = pivot or i18n.lang() in control.TYPE_WORDS_FOR
-            actions = [] if self.cancel else control.parse(reply, asked, strict, asked_en)
             if actions:
-                if rec is self.chat_rec:
-                    self.last_typing = next((a for a in actions if a.kind == "type"), self.last_typing)
                 self.ui(lambda: self.confirm_card(actions))
             if not reply:
                 self.ui(lambda: self.stream_to_ai(t("(stopped)")))
@@ -892,12 +893,15 @@ class App:
             self.last_active = time.monotonic()
             self.lock.release()
             self.idle_status()
+            self.ui(self._auto_listen)
 
     def on_talk(self):
         if not self.recording and not i18n.cur().whisper:
             self.set_status(t("Speaking isn't available in {lang} yet. Please type.", lang=i18n.name()))
             return
         if not self.recording:
+            if not self.cfg["voice_mode"]:
+                self.cfg.set("voice_mode", True)  # pressing Talk turns hands-free back on
             self.tts.stop()
             self.entry.delete("1.0", "end")
             try:
@@ -909,11 +913,46 @@ class App:
             self.talk_btn.configure(text=t("Done talking"), fg_color=RED, hover_color=RED_HI)
             self.set_status(t("Listening... I'll send when you stop talking."))
             self.root.after(200, self._watch_silence)
+        elif self.stt.last_voice is None and not self.entry.get("1.0", "end").strip():
+            self.cfg.set("voice_mode", False)  # nothing said yet: they want Talk off (remembered)
+            self._stop_listening()
+            self.set_status(t("Talk is off. Press Talk to speak, or type."))
         else:
             self.recording = False
             self.talk_btn.configure(text=t("Talk"), fg_color=PURPLE, hover_color=PURPLE_HI)
             self.set_status(t("Understanding you..."), BUSY)
             self.run_bg(self._transcribe)
+
+    def _talking(self) -> bool:
+        """Mic open and they've actually said something."""
+        return self.recording and self.stt.last_voice is not None
+
+    def _stop_listening(self):
+        self.recording = False
+        self.stt.cancel()
+        self.talk_btn.configure(text=t("Talk"), fg_color=PURPLE, hover_color=PURPLE_HI)
+
+    def _auto_listen(self, force: bool = False):
+        """Hands-free: open the mic once the answer has been read out (so it can't hear itself)."""
+        busy = self.lock.locked() and not force  # force: a yes/no question mid-answer
+        if not self.cfg["voice_mode"] or not i18n.cur().whisper or self.recording or not self.llm \
+                or busy or self.load_failed or self.entry.get("1.0", "end").strip():
+            return
+        if self.acting:
+            return  # doing keys/typing; listens again when that's done
+        if self.tts.speaking():
+            self.root.after(300, lambda: self._auto_listen(force))
+            return
+        self.root.after(400, lambda: self.acting or self.tts.speaking() or self.recording or (self.lock.locked() and not force)
+                        or not self.cfg["voice_mode"] or self.on_talk())
+
+    def _typing(self, e):
+        """A key in the box while the mic is open: they'd rather type. Talk off (remembered)."""
+        if self.recording and e.keysym not in ("Return", "KP_Enter") and (e.char or e.keysym == "BackSpace"):
+            self.cfg.set("voice_mode", False)
+            self._stop_listening()
+            self.entry.delete("1.0", "end")
+            self.set_status(t("Talk is off. Press Talk to speak, or type."))
 
     def _watch_silence(self):
         """After they stop talking: gentle countdown, then send on its own."""
@@ -927,6 +966,10 @@ class App:
             left = math.ceil(SILENCE_SEND - quiet)
             self.talk_btn.configure(text=t("Done talking ({n})", n=left))
             self.set_status(t("Sending in {n}... keep talking to add more", n=left), (quiet - 1) / (SILENCE_SEND - 1))
+        elif self.stt.last_voice is None and not self.entry.get("1.0", "end").strip():
+            if self.talk_btn.cget("text") != t("Stop listening"):
+                self.talk_btn.configure(text=t("Stop listening"))
+                self.set_status(t("Listening... I'll send when you stop talking."))
         elif self.talk_btn.cget("text") != t("Done talking"):
             self.talk_btn.configure(text=t("Done talking"))
             self.set_status(t("Listening... I'll send when you stop talking."))
@@ -949,76 +992,99 @@ class App:
             self.ui(lambda: (self.entry.delete("1.0", "end"), self.ask(text)))
         else:
             self.set_status(t("I didn't hear anything. Try again a bit louder."))
+            self.ui(self._auto_listen)
 
-    def on_type(self):
-        """Types what the AI offered to type (its [TYPE: ...] text), never its chat answer. Asks first."""
-        if not self.last_typing:
-            self.set_status(t("Nothing to type yet. Ask me to type something for you first."))
-            return
-        if self.chat_list:
-            self.toggle_chats()
-        self.confirm_card([self.last_typing])
-
-    # ---------- keyboard actions (always need a clear yes) ----------
-    def confirm_card(self, actions):
-        typing = any(a.kind == "type" for a in actions)
+    # ---------- consent: asked once ("yes" said or pressed), remembered, then the AI just does it ----------
+    def _ask_yes(self, text: str, done):
+        """Card with Yes / No, also answered by saying (or typing) yes or no. done(yes, msg_label)."""
         row = ctk.CTkFrame(self.chat, fg_color="transparent")
         row.pack(fill="x", pady=5, padx=4)
         card = ctk.CTkFrame(row, fg_color=FIELD, corner_radius=14, border_width=2, border_color=AI_BUBBLE)
         card.pack(side="left", fill="x", expand=True, padx=(0, 40))
-        steps = "\n".join(f"\u2022 {a.describe()}" for a in actions)
-        how = (t("After you press Yes, you get {n} seconds to click where it should go.", n=TYPE_WAIT) if typing
-               else t("I'll step aside and press it in the window you used last."))
-        msg = ctk.CTkLabel(card, text=f"{t('I can do this on your computer:')}\n{steps}\n\n{how}",
-                           font=self.f_body, text_color=TEXT, justify="left", anchor="w")
+        msg = ctk.CTkLabel(card, text=text, font=self.f_body, text_color=TEXT, justify="left", anchor="w")
         msg.pack(fill="x", padx=12, pady=(10, 6))
         self.bubbles.append(msg)
         self._rewrap(msg)
+        if done is None:
+            self.scroll_down()
+            return msg
         btns = ctk.CTkFrame(card, fg_color="transparent")
         btns.pack(fill="x", padx=12, pady=(0, 10))
         btns.grid_columnconfigure((0, 1), weight=1, uniform="c")
 
         def answer(yes: bool):
-            btns.destroy()
-            if not yes:
-                msg.configure(text=t("Okay, I won't do it.") + f"\n{steps}")
-                return
-            if typing:
-                self._type_countdown(TYPE_WAIT, actions, msg, steps)
-            else:
-                msg.configure(text=t("Doing it...") + f"\n{steps}")
-                self.run_bg(lambda: self._do_actions(actions, msg, steps, step_aside=True))
+            if self.pending_yes is answer:
+                self.pending_yes = None
+            if btns.winfo_exists():
+                btns.destroy()
+                done(yes, msg)
+        self.pending_yes = answer
         self.btn(btns, t("Yes, do it"), lambda: answer(True), GREEN, GREEN_HI).grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.btn(btns, t("No"), lambda: answer(False)).grid(row=0, column=1, sticky="ew", padx=(4, 0))
         self.scroll_down()
+        return msg
 
-    def _type_countdown(self, n, actions, msg, steps):
-        """Time to click into the right box. AId stays visible (on top) so they can see the count."""
-        if not msg.winfo_exists():
-            return
-        if n > 0:
-            text = t("Click where I should type... {n}", n=n)
-            msg.configure(text=f"{text}\n{steps}")
-            self.set_status(text, (TYPE_WAIT - n) / TYPE_WAIT)
-            self.root.after(1000, lambda: self._type_countdown(n - 1, actions, msg, steps))
-            return
-        try:
-            still_here = self.root.focus_get() is not None  # they didn't click anywhere else
-        except Exception:
-            still_here = False
-        msg.configure(text=t("Typing...") + f"\n{steps}")
-        self.set_status(t("Typing..."), BUSY)
-        self.run_bg(lambda: self._do_actions(actions, msg, steps, step_aside=still_here))
+    def confirm_card(self, actions):
+        steps = "\n".join(f"\u2022 {a.describe()}" for a in actions)
 
-    def _do_actions(self, actions, msg, steps, step_aside):
+        def go(msg):
+            msg.configure(text=t("Doing it...") + f"\n{steps}")
+            self.acting = True
+            self.run_bg(lambda: self._do_actions(actions, msg, steps))
+        if self.cfg["allow_keys"]:
+            go(self._ask_yes(t("Doing it...") + f"\n{steps}", None))
+            return
+
+        def done(yes, msg):
+            if yes:
+                self.cfg.set("allow_keys", True)
+                go(msg)
+            else:
+                msg.configure(text=t("Okay, I won't do it.") + f"\n{steps}")
+                self.idle_status()
+                self._auto_listen()
+        self._ask_yes(f"{t('I can do this on your computer:')}\n{steps}\n\n"
+                      f"{t('Say or press Yes to let me. I will not ask again.')}", done)
+
+    def _may_look(self) -> bool:
+        """First time the AI wants to see the screen: ask once (by voice too). From a background thread."""
+        if self.cfg["allow_look"]:
+            return True
+        ev, box = threading.Event(), {}
+        q = t("May I look at your screen? Say or press Yes. I will not ask again.")
+
+        def done(yes, msg):
+            box["yes"] = yes
+            if yes:
+                self.cfg.set("allow_look", True)
+            msg.configure(text=t("Looking at your screen...") if yes else t("Okay, I won't look."))
+            ev.set()
+
+        def show():
+            self._ask_yes(q, done)
+            self.set_status(q)
+            if self.cfg["speak"]:
+                self.tts.speak(q)
+            self._auto_listen(force=True)
+        self.ui(show)
+        ev.wait(180)
+        if not ev.is_set():
+            self.ui(lambda: self.pending_yes and self.pending_yes(False))
+        return box.get("yes", False)
+
+    def _do_actions(self, actions, msg, steps, step_aside=True):
         """step_aside: hide AId first so the window used before it gets the keys."""
+        if self.recording and not self._talking():  # mic open from hands-free: the keys aren't for us
+            self.ui(self._stop_listening)
+        self.acting = True
         try:
             if step_aside:
                 self.ui(self.root.withdraw)
                 time.sleep(0.7)
-            for a in actions:
+            for i, a in enumerate(actions):
                 control.run(a)
-                time.sleep(0.3)
+                nxt = actions[i + 1] if i + 1 < len(actions) else None
+                time.sleep(1.5 if a.kind == "keys" and nxt and nxt.kind == "type" else 0.3)  # a window may be opening
             result = t("Done \u2713") + f"\n{steps}"
         except Exception as e:
             result = t("I couldn't do that ({e}).", e=e) + f"\n{steps}"
@@ -1027,7 +1093,9 @@ class App:
             if step_aside:
                 self.ui(self.bring_to_front)
         self.ui(lambda: msg.winfo_exists() and msg.configure(text=result))
+        self.acting = False
         self.ui(self.idle_status)
+        self.ui(self._auto_listen)
 
     def new_chat(self):
         self.on_stop()
@@ -1133,7 +1201,9 @@ class App:
         # plain Tk list: 200+ fancy buttons would take seconds to draw
         box = ctk.CTkFrame(panel, fg_color="transparent")
         box.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        lst = tk.Listbox(box, font=self.f_body, bg=FIELD, fg=TEXT, selectbackground=BLUE, selectforeground=TEXT,
+        # a plain Tk widget skips CTk's DPI scaling: give it the same pixel size as the rest of the app
+        px = round(self.f_body.cget("size") * ctk.ScalingTracker.get_widget_scaling(box))
+        lst = tk.Listbox(box, font=(self.f_body.cget("family"), -px), bg=FIELD, fg=TEXT, selectbackground=BLUE, selectforeground=TEXT,
                          highlightthickness=0, bd=0, activestyle="none", cursor="hand2", exportselection=False)
         bar = ctk.CTkScrollbar(box, command=lst.yview)
         lst.configure(yscrollcommand=bar.set)
@@ -1194,15 +1264,15 @@ class App:
         self.cfg.set("language", code)
         i18n.set_lang(code)
         if self.recording:
-            self.recording = False
-            self.run_bg(self.stt.stop_and_transcribe)
+            self._stop_listening()
         self.on_stop()
         self.rebuild()
+        self._auto_listen()
         self.run_bg(self._language_pack)
 
     def _rebuild_when_idle(self):
         """Not while answering or listening: that would wipe the answer being written."""
-        if self.lock.locked() or self.recording:
+        if self.lock.locked() or self._talking():
             self.root.after(1000, self._rebuild_when_idle)
         else:
             self.rebuild()
@@ -1261,6 +1331,26 @@ class App:
                 self.warm_voice()
         ctk.CTkSwitch(body, text=t("Read answers out loud"), variable=speak, font=self.f_body, text_color=TEXT,
                       command=set_speak).pack(padx=16, pady=(12, 6), anchor="w")
+
+        hands = ctk.BooleanVar(value=self.cfg["voice_mode"])
+
+        def set_hands():
+            self.cfg.set("voice_mode", hands.get())
+            if hands.get():
+                self._auto_listen()
+            elif self.recording and not self._talking():
+                self._stop_listening()
+                self.idle_status()
+        ask_look = ctk.BooleanVar(value=not self.cfg["allow_look"])
+        ctk.CTkSwitch(body, text=t("Ask before looking at my screen"), variable=ask_look, font=self.f_body,
+                      text_color=TEXT, command=lambda: self.cfg.set("allow_look", not ask_look.get())
+                      ).pack(padx=16, pady=(6, 6), anchor="w")
+        ask_keys = ctk.BooleanVar(value=not self.cfg["allow_keys"])
+        ctk.CTkSwitch(body, text=t("Ask before pressing keys or typing"), variable=ask_keys, font=self.f_body,
+                      text_color=TEXT, command=lambda: self.cfg.set("allow_keys", not ask_keys.get())
+                      ).pack(padx=16, pady=(6, 6), anchor="w")
+        ctk.CTkSwitch(body, text=t("Hands-free: listen again after every answer"), variable=hands, font=self.f_body,
+                      text_color=TEXT, command=set_hands).pack(padx=16, pady=(6, 6), anchor="w")
 
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(2, 6))

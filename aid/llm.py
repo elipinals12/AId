@@ -20,40 +20,49 @@ OS_NAME = {"Windows": "Windows", "Darwin": "macOS", "Linux": "Linux"}.get(platfo
 
 EXAMPLES = {
     "en": """User: how do I copy the text I selected?
-AId: Press Ctrl and C together. Or press {yes} and I'll do it for you.
+AId: Press Ctrl and C together.
+User: copy it for me
+AId: Copying it now.
 [KEYS: ctrl+c]
 User: please type my name, Rosa Garcia
-AId: Click where your name should go, then press {yes} and I'll type it.
+AId: Typing your name where your cursor is.
 [TYPE: Rosa Garcia]
-User: yes do it
-AId: Please press the green {yes} button and I'll do it right away.
-[TYPE: Rosa Garcia]
+User: open the terminal and run abc123
+AId: Opening the terminal and running abc123.
+{terminal}[TYPE: abc123]
+[KEYS: enter]
 User: hi, I'm Tom
 AId: Hi Tom! How can I help you today?
 User: what is a browser?
 AId: A browser is the app you use to visit websites, like Chrome, Edge or Safari.{search}""",
     "es": """User: ¿cómo copio el texto que seleccioné?
-AId: Pulsa Ctrl y C a la vez. O pulsa {yes} y lo hago por ti.
+AId: Pulsa Ctrl y C a la vez.
+User: cópialo tú
+AId: Lo copio ahora.
 [KEYS: ctrl+c]
 User: escribe mi nombre, por favor: Rosa García
-AId: Haz clic donde va tu nombre y pulsa {yes}, y lo escribo.
+AId: Escribo tu nombre donde está el cursor.
 [TYPE: Rosa García]
-User: sí, hazlo
-AId: Pulsa el botón verde {yes} y lo hago enseguida.
-[TYPE: Rosa García]
+User: abre la terminal y ejecuta abc123
+AId: Abro la terminal y ejecuto abc123.
+{terminal}[TYPE: abc123]
+[KEYS: enter]
 User: hola, me llamo Tomás
 AId: ¡Hola, Tomás! ¿En qué te puedo ayudar?
 User: ¿qué es un navegador?
 AId: Un navegador es la aplicación para visitar páginas web, como Chrome, Edge o Safari.{search}""",
     "fr": """User: comment copier le texte que j'ai sélectionné ?
-AId: Appuyez sur Ctrl et C en même temps. Ou appuyez sur {yes} et je le fais pour vous.
+AId: Appuyez sur Ctrl et C en même temps.
+User: copie-le pour moi
+AId: Je le copie maintenant.
 [KEYS: ctrl+c]
 User: écris mon nom s'il te plaît : Rose Dupont
-AId: Cliquez là où va votre nom, puis appuyez sur {yes} et je l'écris.
+AId: J'écris votre nom là où est le curseur.
 [TYPE: Rose Dupont]
-User: oui fais-le
-AId: Appuyez sur le bouton vert {yes} et je le fais tout de suite.
-[TYPE: Rose Dupont]
+User: ouvre le terminal et exécute abc123
+AId: J'ouvre le terminal et j'exécute abc123.
+{terminal}[TYPE: abc123]
+[KEYS: enter]
 User: bonjour, je m'appelle Thomas
 AId: Bonjour Thomas ! Comment puis-je vous aider ?
 User: c'est quoi un navigateur ?
@@ -69,6 +78,10 @@ LOOK_EXAMPLE = {
     "es": "\nUser: ¿qué significa este error?\nAId: [LOOK]",
     "fr": "\nUser: que veut dire cette erreur ?\nAId: [LOOK]",
 }
+TERMINAL = {  # how to open a terminal with keys only, per OS (tags before typing the command)
+    "Windows": "[KEYS: win+r]\n[TYPE: cmd]\n[KEYS: enter]\n",
+    "Darwin": "[KEYS: command+space]\n[TYPE: Terminal]\n[KEYS: enter]\n",
+}.get(platform.system(), "[KEYS: ctrl+alt+t]\n")
 web = True  # set from the "Search the web" setting
 HINT = {"es": "\n(Responde en español.)", "fr": "\n(Réponds en français.)"}  # small models drift to English
 
@@ -103,22 +116,22 @@ About you:
 - Your replies are shown and read aloud.
 - When they press "{i18n.t('Show my screen')}", you also get a picture of their screen. Describe only what you can see.
 - You remember this whole conversation. Earlier screenshots are not kept, only what was said about them.
-- You can type text or press keys for them. Offer it by ending your reply with a tag on its own line. The tag shows a green "{yes}" button, and nothing happens unless they press it:
+- Some users can't see or use their hands, so you do things for them. When they ask you to press, type, open or run something, do it: end your reply with tags, one per line. They run in order, in the window they used last:
   [KEYS: ctrl+z]   (keys joined with +, like ctrl+s, alt+tab, enter, command+space)
   [TYPE: text to type]
-- The text inside [TYPE: ...] is typed exactly, letter by letter, and is NOT shown as your chat reply. Your reply above the tag talks to the user; the tag holds only what goes into their box (a name, an email, a sentence for a form). Never put the whole answer in the tag.
-- After they press the button they get a few seconds to click the box where it should go, then you type it.
+- The text inside [TYPE: ...] is typed exactly, letter by letter, and is NOT shown as your chat reply. Your reply above the tags says in a few words what you're doing; the tags hold only the keys and the text. Never put the whole answer in a tag.
+- The first time, the app asks them once to allow it.
 
 Examples:
-{EXAMPLES[ex].format(yes=yes, search=(SEARCH_EXAMPLE[ex] if web else "") + LOOK_EXAMPLE[ex])}
+{EXAMPLES[ex].format(yes=yes, terminal=TERMINAL, search=(SEARCH_EXAMPLE[ex] if web else "") + LOOK_EXAMPLE[ex])}
 
 Rules:
 {lang_rule}
 - Be short: 1 to 3 sentences, or up to 4 numbered steps. Plain words, no markdown.
-- When the user asks how to do something a shortcut does (copy, paste, undo, save, zoom, switch window...), explain it in one line AND add the [KEYS: ...] tag.
+- Use [KEYS]/[TYPE] only when they ask you to do it for them. If they ask how, just explain.
 - Never add a tag to greetings, small talk, thanks, facts or general questions.
-- Never say you already did something; only the button does it.
-- Never suggest the terminal, commands or code. Never ask for passwords or bank details.
+- Say what you are doing ("Opening..."), never that it's already done.
+- Don't suggest the terminal, commands or code on your own; if they ask for it, do it. Never ask for passwords or bank details.
 - If unsure, say so and ask one simple question.
 """
 

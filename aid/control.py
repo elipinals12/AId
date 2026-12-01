@@ -1,6 +1,7 @@
 """Keyboard actions the AI can propose: type text, press keys/shortcuts.
 
-The model writes action tags in its reply; nothing runs until the user presses "Yes, do it".
+The model writes action tags in its reply, run in order. The first time the user is asked once
+("yes" said or pressed); after that they just happen.
     [TYPE: hello there]     types the text
     [KEYS: ctrl+c]          presses a shortcut (keys joined with +)
 """
@@ -53,9 +54,9 @@ def parse_keys(combo: str):
     return keys or None
 
 
-ASKED_TO_TYPE = re.compile(r"\b(type|typ|write|enter|fill|put|paste|spell"           # en
-                           r"|escrib\w*|tecle\w*|pon\w*|ingres\w*|rellen\w*"             # es
-                           r"|[ée]cri\w*|tape\w*|saisi\w*|mets|mettre|rempli\w*"          # fr
+ASKED_TO_TYPE = re.compile(r"\b(type|typ|write|enter|fill|put|paste|spell|run|search|go to|open"  # en
+                           r"|escrib\w*|tecle\w*|pon\w*|ingres\w*|rellen\w*|ejecut\w*|corre|busca\w*|abr\w*"  # es
+                           r"|[ée]cri\w*|tape\w*|saisi\w*|mets|mettre|rempli\w*|ex[ée]cut\w*|lance\w*|cherche\w*|ouvr\w*"  # fr
                            r"|schreib\w*|tipp\w*|eingeb\w*|ausfüll\w*"                    # de
                            r"|escrev\w*|digit\w*|preench\w*|scriv\w*|inser\w*"            # pt, it
                            r"|schrijf\w*|invul\w*)\b", re.I)                               # nl
@@ -71,6 +72,13 @@ ABOUT_SCREEN = re.compile(r"\b(my screen|on (the )?screen|this (error|message|wi
                           r"mi pantalla|en la pantalla|este (error|mensaje)|qué es esto|mon écran|à l'écran|"
                           r"ce (message|bouton)|cette (erreur|fenêtre)|qu'est-ce que c'est)\b", re.I)
 WANTS_SCREEN = re.compile(r"screenshot|show my screen|see your screen|picture of your screen|captura|pantalla|écran", re.I)
+# "run abc123" / "search for x" means pressing Enter at the end
+SUBMIT = re.compile(r"\b(run|send|submit|search|go|enter|ejecut\w*|env[ií]a\w*|busca\w*|ex[ée]cut\w*|envoie\w*|"
+                    r"cherche\w*|lance\w*)\b", re.I)
+YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|ok(ay)?|do it|go ahead|please|allow|of course|sí|si|claro|vale|hazlo|"
+                 r"adelante|oui|ouais|vas-y|allez-y|d'accord|bien sûr)\b.{0,40}$", re.I | re.S)
+NO = re.compile(r"^\W*(no|nope|nah|don'?t|do not|cancel|stop|never|non|pas|nunca|cancela\w*|annule\w*)\b.{0,40}$",
+                re.I | re.S)
 LONE_KEYS = {"enter", "tab", "space", "escape", "backspace", "delete", "up", "down", "left", "right",
              "home", "end", "pageup", "pagedown"}
 
@@ -89,10 +97,11 @@ def parse(reply: str, user_text: str = "", strict: bool = True, current: str = "
             out.append(Action("type", val))
         elif kind == "KEYS" and (keys := parse_keys(val)):
             if len(keys) == 1 and keys[0] in LONE_KEYS and user_text and \
-                    not re.search(rf"\b{keys[0]}\b", user_text, re.I):  # "press Enter" offered out of nowhere
+                    not re.search(rf"\b{keys[0]}\b", user_text, re.I) and \
+                    not (keys[0] == "enter" and (out or SUBMIT.search(user_text))):  # "press Enter" out of nowhere
                 continue
             out.append(Action("keys", keys))
-    return out[:5]
+    return out[:8]
 
 
 def visible(reply: str) -> str:

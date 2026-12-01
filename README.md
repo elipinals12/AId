@@ -44,28 +44,28 @@ curl -fsSL https://github.com/elipinals12/AId/releases/latest/download/install.s
 
 ## What it is
 
-A free AI helper for people who find computers hard. It sits on one side of the screen, listens, looks at your screen when needed, searches the web for up-to-date answers, answers out loud, and can type or press shortcuts for you after you say yes. The AI runs fully on your computer: no account. Only web search words go online (switch off in Settings).
+A free AI helper for people who find computers hard. It sits on one side of the screen, listens, looks at your screen when needed, searches the web for up-to-date answers, answers out loud, and presses keys and types for you. Fully hands-free: it listens from the start and after every answer, so you can use it without seeing the screen or touching the keyboard. The AI runs fully on your computer: no account. Only web search words go online (switch off in Settings).
 
 ## Using it
 
 | Button | Does |
 |---|---|
-| **Send** / **Talk** | Ask by typing or speaking. Talk sends by itself after 5 s of quiet. |
+| **Talk** | On by default (hands-free): AId listens at start and again after every answer, and sends after 5 s of quiet. Press it before speaking (or start typing) to turn Talk off; AId remembers. Press again to turn it back on. |
+| **Send** | Ask by typing. |
 | **Show my screen** | Screenshot goes with your next question (saved in `Pictures/AId`). |
-| **Yes, do it** | Appears when AId offers to type text or press keys. For typing you get 5 s to click the right box. Nothing happens without it. |
-| **Type it** | Offers again the last text AId proposed to type. |
+| **Yes, do it** | Asked once: the first time AId wants to press keys/type, and the first time it wants to look at your screen. Say "yes" or press it; remembered (undo in Settings). |
 | **Stop** | Stops the answer and the voice. |
 | **New chat** / **Chats** | Start fresh / reopen any earlier chat (screenshots kept, click to enlarge) and keep going. |
 | **◀ ▶** | Flip sides. Drag the edge to resize. |
-| **Settings** | Language, read aloud, voice speed (0.25×–3×), web search on/off, text size. **Advanced**: AI model. |
+| **Settings** | Language, read aloud, hands-free, voice speed (0.25×–3×), ask before looking / pressing keys, web search on/off, text size. **Advanced**: AI model. |
 
 **Tools the AI uses by itself, only when needed (each one is slow):**
 
 | Tag the AI writes | Does |
 |---|---|
 | `[SEARCH: words]` | Searches the web (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages, answers from them and names the sources. You see the sites go by while it reads. Questions that are clearly about something current search straight away. |
-| `[LOOK]` | Takes a screenshot and answers again with it (also automatic for "what's this error on my screen?"). |
-| `[KEYS: ctrl+c]` / `[TYPE: text]` | Offers a green **Yes, do it** button. Never for greetings or small talk. |
+| `[LOOK]` | Takes a screenshot and answers again with it, like pressing **Show my screen** itself (also automatic for "what's this error on my screen?"). |
+| `[KEYS: ctrl+c]` / `[TYPE: text]` | Presses keys / types, several in a row, in the window you used last. E.g. *"open the terminal and run abc123"* → opens it, types, presses Enter. Only when you ask; never for greetings or small talk. |
 
 AId remembers the whole conversation. Old screenshots stay in the chat but only the text goes back to the AI, so it stays fast.
 

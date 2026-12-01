@@ -108,6 +108,15 @@ class STT:
         """Seconds of quiet since they last spoke (0 if they haven't spoken yet)."""
         return time.monotonic() - self.last_voice if self.last_voice else 0.0
 
+    def cancel(self) -> None:
+        """Stop listening and drop whatever was heard."""
+        self.on_text = lambda _t: None
+        if getattr(self, "stream", None):
+            self.stream.stop()
+            self.stream.close()
+            self.stream = None
+            self.chunks.put(None)
+
     def stop_and_transcribe(self) -> str:
         self.stream.stop()
         self.stream.close()

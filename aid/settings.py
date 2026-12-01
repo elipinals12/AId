@@ -6,7 +6,10 @@ from .paths import config_dir
 DEFAULTS = {
     "language": "",        # "en" / "es" / "fr"; "" = take the computer's language on first launch
     "speak": True,         # read answers aloud
+    "voice_mode": True,    # hands-free: listen on start and after every answer, send after 5 s of quiet
     "voice_speed": 1.0,    # 0.25 - 3, in 0.25 steps
+    "allow_keys": False,   # said yes once to the AI pressing keys / typing
+    "allow_look": False,   # said yes once to the AI looking at the screen
     "web": True,           # search the web when a question needs fresh facts
     "text_size": "Normal", # Small / Normal / Large / Extra large
     "model": "auto",       # "auto" or a tier key from models.TIERS

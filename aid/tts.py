@@ -219,6 +219,10 @@ class TTS:
         self.buf = self.prefix = ""
         self.lang = "en"
         self.text_q: queue.Queue = queue.Queue()
+        self.talking = False  # an answer is being spoken (hands-free waits for it, so the mic can't hear it)
+
+    def speaking(self) -> bool:
+        return self.talking
 
     # ----- engine -----
     def warm(self, done: Callable[[], None] = lambda: None) -> None:
@@ -261,6 +265,7 @@ class TTS:
         lang = self.lang
         audio_q: queue.Queue = queue.Queue(maxsize=2)
         alive = lambda: self.gen == gen
+        self.talking = True
 
         def synth_loop():  # text -> audio, one sentence ahead of playback
             engine = self._engine(lang)
@@ -283,6 +288,8 @@ class TTS:
                     a[0].play(a[1], alive)
                 except Exception:
                     pass
+            if alive():
+                self.talking = False
         threading.Thread(target=synth_loop, daemon=True).start()
         threading.Thread(target=play_loop, daemon=True).start()
 
@@ -316,6 +323,7 @@ class TTS:
 
     def stop(self) -> None:
         self.gen += 1
+        self.talking = False
         self.text_q.put(None)
         for e in list(self.engines.values()):
             try:
