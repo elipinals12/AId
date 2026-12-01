@@ -61,7 +61,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build deps
-        run: apt-get update && apt-get install -y libportaudio2 cmake build-essential binutils
+        # Debian 11 is end-of-life: if the normal mirror 404s, use archive.debian.org
+        run: |
+          PKGS="libportaudio2 cmake build-essential binutils"
+          if ! (apt-get update && apt-get install -y $PKGS); then
+            sed -i 's|deb.debian.org|archive.debian.org|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+            apt-get -o Acquire::Check-Valid-Until=false update
+            apt-get install -y $PKGS
+          fi
       - name: Install deps
         env:
           CMAKE_ARGS: -DGGML_NATIVE=OFF  # portable CPU build (no "illegal instruction" on older CPUs)
