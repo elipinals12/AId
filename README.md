@@ -3,124 +3,119 @@
 # ⬇️ Get AId
 
 ## 🪟 Windows
-
-### 1. Click: **[Download AId for Windows](https://github.com/elipinals12/AId/releases/latest/download/AId.exe)**
-### 2. Open the downloaded file.
+### 1. Click **[Download AId for Windows](https://github.com/elipinals12/AId/releases/latest/download/AId.exe)**
+### 2. Open the downloaded file
 If a blue box says *"Windows protected your PC"*: click **More info**, then **Run anyway**.
 
 ## 🍎 Mac
-
-### 1. Press **⌘ Command + Space**, type **Terminal**, press **Enter**.
-### 2. Copy this line, paste it in the window, press **Enter**:
+### 1. Press **⌘ Command + Space**, type **Terminal**, press **Enter**
+### 2. Paste this line and press **Enter**
 ```
 curl -fsSL https://github.com/elipinals12/AId/releases/latest/download/install.sh | sh
 ```
 
 ## 🐧 Linux
-
-### 1. Press **Ctrl + Alt + T** to open Terminal.
-### 2. Copy this line, paste it (**Ctrl + Shift + V**), press **Enter**:
+### 1. Press **Ctrl + Alt + T**
+### 2. Paste this line (**Ctrl + Shift + V**) and press **Enter**
 ```
 curl -fsSL https://github.com/elipinals12/AId/releases/latest/download/install.sh | sh
 ```
 
-### ✅ Done. AId opens by itself and is added to your apps. The first time it downloads its AI (a few GB, a bar shows progress). After that it works without internet.
+### ✅ That's it. AId opens and adds itself to your apps. The first time, it downloads its AI (a few GB; a bar shows progress). After that, no internet needed.
 
 <details>
 <summary>Other ways to install</summary>
 
-- **Windows, no warning box:** right-click Start, choose **Terminal** or **PowerShell**, paste and press Enter:
-  `irm https://github.com/elipinals12/AId/releases/latest/download/install.ps1 | iex`
-- **Mac, by download:** [Apple chip (M1 and newer)](https://github.com/elipinals12/AId/releases/latest/download/AId-macos.zip) or [Intel](https://github.com/elipinals12/AId/releases/latest/download/AId-macos-intel.zip). Open the zip, then open **AId**. If the Mac blocks it: **System Settings**, **Privacy & Security**, scroll down, **Open Anyway**.
-- **Linux, by download:** [AId-linux.tar.gz](https://github.com/elipinals12/AId/releases/latest/download/AId-linux.tar.gz). Right-click it, **Extract Here**, double-click **AId**.
-- All versions: [Releases page](https://github.com/elipinals12/AId/releases)
+- **Windows, without the warning:** right-click Start → **Terminal**, paste, Enter: `irm https://github.com/elipinals12/AId/releases/latest/download/install.ps1 | iex`
+- **Mac download:** [Apple chip](https://github.com/elipinals12/AId/releases/latest/download/AId-macos.zip) · [Intel](https://github.com/elipinals12/AId/releases/latest/download/AId-macos-intel.zip). Open the zip, open **AId**. If blocked: **System Settings → Privacy & Security → Open Anyway**.
+- **Linux download:** [AId-linux.tar.gz](https://github.com/elipinals12/AId/releases/latest/download/AId-linux.tar.gz). Right-click → **Extract Here** → double-click **AId**.
+- [All releases](https://github.com/elipinals12/AId/releases)
 
 </details>
 
 ---
 
-A small, free AI helper that runs entirely on your own computer. It stays on top of other windows and is made for people who find computers hard. Works on Windows, macOS and Linux. No account needed, and after the first download nothing is sent over the internet.
+## What it is
+
+A free AI helper for people who find computers hard. It sits on one side of the screen, listens, looks at your screen when asked, answers out loud, and can type or press shortcuts for you after you say yes. Runs fully on your computer: no account, nothing sent online.
 
 ## Using it
 
-- Type a question and press **Send**, or press **Talk** and speak. After 5 seconds of quiet, AId counts down and sends it for you. Words show up while you talk.
-- **Show my screen**: one click takes a screenshot and adds it to your next question so AId can see what you see. Screenshots are saved in `Pictures/AId`.
-- Answers stream into the chat (AI in red on the left, you in black on the right) and are read aloud in a natural voice.
-- **Language**: about 200 languages. English, Español and Français are one click on the first screen; **More languages** has a search for the rest. The first launch uses your computer's language. Each step uses the best route for that language:
-  - AI: answers directly in languages it is strong in (English, Spanish, French, Portuguese, German, Italian, Russian, Chinese, Japanese, Korean, Vietnamese, Thai, Arabic, Indonesian, Dutch, Turkish). For all others your words are translated to English, the AI answers, and the answer is translated back (NLLB-200, offline, ~620 MB, downloaded only when needed). Names can come out translated.
-  - Speaking: 99 languages (Whisper). For the others, type.
-  - Voice: natural Kokoro voice for English, Spanish, French, Italian, Portuguese; Piper voices (~60 MB each) for about 60 more; otherwise the computer's own voice.
-  - Buttons: written by hand in Spanish and French, translated automatically for the rest.
-- AId remembers the conversation. **New chat** starts fresh. **Chats** lists earlier chats, screenshots included (click a screenshot to see it big); open one and keep talking where you left off. Old screenshots aren't re-sent to the AI, only the text, so it stays fast.
-- AId can offer to type text or press shortcuts for you. What it types is separate from what it says. Nothing happens until you press **Yes, do it**; for typing you then get 5 seconds to click the box it should go in.
-- **Type it for me** offers again the last thing AId proposed to type. **Stop** stops the answer and the voice.
-- The window takes the full height of one side of the screen. Use the arrow button to flip sides, and drag the edge to change the width.
+| Button | Does |
+|---|---|
+| **Send** / **Talk** | Ask by typing or speaking. Talk sends by itself after 5 s of quiet. |
+| **Show my screen** | Screenshot goes with your next question (saved in `Pictures/AId`). |
+| **Yes, do it** | Appears when AId offers to type text or press keys. For typing you get 5 s to click the right box. Nothing happens without it. |
+| **Type it for me** | Offers again the last text AId proposed to type. |
+| **Stop** | Stops the answer and the voice. |
+| **New chat** / **Chats** | Start fresh / reopen any earlier chat (screenshots kept, click to enlarge) and keep going. |
+| **◀ ▶** | Flip sides. Drag the edge to resize. |
+| **Settings** | Language, read aloud, text size. **Advanced**: AI model. |
 
-**Settings** has language, "Read answers out loud" and text size (Small, Normal, Large, Extra large). **Advanced** has the AI model picker.
+AId remembers the whole conversation. Old screenshots stay in the chat but only the text goes back to the AI, so it stays fast.
 
-## Install details
+## Languages (~200)
 
-`install.sh` (Mac/Linux) and `install.ps1` (Windows) download the right file from the latest release, put it in place and open it; files fetched this way skip the Gatekeeper/SmartScreen prompts. Opened any other way, on first launch AId copies itself to the normal place for apps, adds a shortcut, and reopens from there. Opening a newer download later updates it in place. Opening AId a second time just brings the existing window to the front. Interrupted downloads resume.
+English, Español and Français are one click on the first screen; **More languages** has a search for the rest. First launch uses your computer's language. Each step takes the best route available:
 
-| OS | File | Installs to |
-|---|---|---|
-| Windows | `AId.exe` | `%LOCALAPPDATA%\Programs\AId`, with Desktop and Start-menu shortcuts |
-| macOS | `AId-macos.zip` (Apple chip), `AId-macos-intel.zip` (Intel) | `/Applications` (or `~/Applications`) |
-| Linux | `AId-linux.tar.gz` | `~/.local/bin/AId`, with menu and Desktop entries |
-
-All releases: [github.com/elipinals12/AId/releases](https://github.com/elipinals12/AId/releases)
+| Step | How |
+|---|---|
+| AI | Answers directly in en, es, fr, pt, de, it, ru, zh, ja, ko, vi, th, ar, id, nl, tr. Other languages: translated to English and back (NLLB-200, offline, ~620 MB, only downloaded if needed). Names may get translated. |
+| Speaking | 99 languages (Whisper). Others: type. |
+| Voice | Kokoro (en, es, fr, it, pt) → Piper (~60 more, ~60 MB each) → the computer's own voice. |
+| Buttons | Hand-translated for es, fr; auto-translated once for others. |
 
 ## System requirements
 
 | | Needs |
 |---|---|
-| Windows | Windows 10 or 11, 64-bit (also Windows 11 on ARM) |
-| Mac | macOS 11 or newer, Apple chip or Intel |
-| Linux | 64-bit Intel/AMD; Ubuntu 20.04+, Debian 11+, Mint 20+, Fedora 34+ or similar; X11 session for typing and screenshots |
-| Memory | 8 GB minimum, 16 GB or more recommended |
-| Disk | about 5 GB free (more for bigger models) |
-| Internet | only for the first download and when you pick a new language or model |
+| Windows | 10 or 11, 64-bit (11 on ARM works too) |
+| Mac | macOS 11+, Apple chip or Intel |
+| Linux | 64-bit; Ubuntu 20.04+, Debian 11+, Mint 20+, Fedora 34+ or similar; X11 (Wayland blocks typing and screenshots) |
+| Memory | 8 GB minimum, 16 GB+ recommended |
+| Disk | ~5 GB free (more for bigger models) |
+| Internet | First download, and when picking a new language or model |
 
-## Models
+Mac: allow **Microphone**, **Accessibility** (typing) and **Screen Recording** (Show my screen) when asked.
 
-One model handles both text and screenshots, so the screen button works instantly with no model swap. AId picks the biggest size that fits your computer while keeping at least 4 GB, or a quarter of RAM if that is more, free for the browser and other apps.
+## AI models
 
-| Size | Model | Roughly needs |
+One vision model reads text and screenshots. AId picks the biggest that fits while leaving ≥4 GB (or ¼ of RAM) free; on CPU it stops at Medium. Starts with whatever is already downloaded, fetches the best one in the background and switches when idle. Falls back to a smaller one if loading fails.
+
+| Size | Model | Needs |
 |---|---|---|
 | Small | Qwen2.5-VL 3B | 5 GB |
 | Medium | Qwen2.5-VL 7B | 8 GB |
 | Large | Qwen2.5-VL 32B | 25 GB |
 | Huge | Qwen2.5-VL 72B | 55 GB |
 
-- With a GPU (NVIDIA VRAM, or Apple Silicon unified memory), AId picks the biggest model that fits there. Without one it stops at Medium, because bigger models are too slow on a CPU.
-- If a model fails to load or there isn't enough disk space, AId falls back to the next smaller one.
-- To choose a model yourself, go to Settings, then Advanced.
-- Speed: while you type or talk, AId already reads your question, and the conversation so far stays cached, so text replies start almost at once. Questions with a screenshot take longer on a CPU, because the model has to look at the whole picture.
+Text replies start almost instantly: AId reads along while you type or talk, and the conversation stays cached. Screenshot questions are slower on CPU.
 
-Everything runs locally. The models are 4-bit GGUF files run through llama.cpp. Speech-to-text is faster-whisper (multilingual). The voice is Kokoro (about 350 MB, downloaded once), with the OS's built-in voice as a fallback.
+## Under the hood
 
-Settings, saved chats and models are stored here:
+| Part | Uses |
+|---|---|
+| AI | llama.cpp, 4-bit GGUF (Metal on Mac; CPU builds on Windows/Linux) |
+| Speech in | faster-whisper |
+| Voice | Kokoro (~350 MB), Piper, OS voice fallback |
+| Translation | NLLB-200 distilled 600M, int8, CTranslate2 (CC-BY-NC: fine, AId is non-profit) |
+| Window | customtkinter |
 
-- Windows: `%LOCALAPPDATA%\AId`
-- macOS: `~/Library/Application Support/AId`
-- Linux: `~/.config/AId` and `~/.local/share/AId`
+**Install:** the install scripts fetch the right file from the latest release and open it (no Gatekeeper/SmartScreen prompt). Any downloaded copy installs itself on first run, adds shortcuts, and later downloads update it in place. Only one AId runs at a time.
 
-## Run from source
+| OS | Installs to | Data (settings, chats, models) |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\Programs\AId` | `%LOCALAPPDATA%\AId` |
+| Mac | `/Applications` (or `~/Applications`) | `~/Library/Application Support/AId` |
+| Linux | `~/.local/bin/AId` + menu/desktop icons | `~/.config/AId`, `~/.local/share/AId` |
 
-Requires Python 3.10 or newer.
+## Developers
 
 ```
-pip install -r requirements.txt
+pip install -r requirements.txt   # Python 3.10+
 python main.py
 ```
 
-For NVIDIA GPU speed, install llama-cpp-python with `CMAKE_ARGS="-DGGML_CUDA=on"` first. Release builds are CPU-only on Windows and Linux, and use Metal on macOS.
-
-## Build
-
-To build locally, run `pip install pyinstaller && python build.py`. The output goes to `dist/`. To publish a release, push a tag such as `v0.2.0`; CI builds Windows, Mac (Apple chip + Intel) and Linux (on Debian 11 for older distros), and attaches the install scripts.
-
-## Notes
-
-- Linux: typing and screenshots need X11, because Wayland blocks both. The microphone library (PortAudio) is bundled; a system copy is used if present.
-- macOS: allow Microphone, Accessibility (for typing) and Screen Recording (for Show my screen) when asked.
+- NVIDIA GPU: install llama-cpp-python with `CMAKE_ARGS="-DGGML_CUDA=on"` first.
+- Build: `pip install pyinstaller && python build.py` → `dist/`.
+- Release: push a tag like `v0.2.0`. CI builds Windows, Mac (Apple chip + Intel) and Linux (on Debian 11, PortAudio bundled) and attaches the install scripts.
