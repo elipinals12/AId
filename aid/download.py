@@ -39,5 +39,8 @@ def fetch_url(url: str, rel: str, label: str, status: Callable[[str], None]) -> 
                 if pct != last:
                     last = pct
                     status(f"Getting {label} (first time only)... {pct}%")
+    if total and part.stat().st_size != total:  # truncated or doubled: throw away, retry next time
+        part.unlink()
+        raise RuntimeError(f"download of {label} was damaged")
     part.rename(dest)
     return dest

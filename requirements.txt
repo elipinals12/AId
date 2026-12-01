@@ -3,6 +3,7 @@ faster-whisper
 sounddevice
 kokoro-onnx
 numpy
+customtkinter>=5.2.2
 mss
 Pillow
 pyautogui

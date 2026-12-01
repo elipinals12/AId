@@ -19,6 +19,7 @@ args = [
     "--collect-all=faster_whisper",
     "--collect-all=ctranslate2",
     "--collect-all=sounddevice",
+    "--collect-all=customtkinter",  # theme json + fonts
     "--collect-all=onnxruntime",
     "--collect-all=kokoro_onnx",
     "--collect-all=espeakng_loader",  # bundled espeak-ng lib + data for the voice's pronunciation

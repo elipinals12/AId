@@ -5,9 +5,10 @@ from .paths import config_dir
 
 DEFAULTS = {
     "speak": True,         # read answers aloud
-    "screen_mode": False,  # beta: vision model + "Show my screen" button
-    "text_size": 1,        # 0 normal, 1 large, 2 extra large
+    "text_size": "Normal", # Small / Normal / Large / Extra large
     "model": "auto",       # "auto" or a tier key from models.TIERS
+    "side": "right",       # window docked to the left or right edge of the screen
+    "width": 0,            # window width in px; 0 = automatic
 }
 
 

@@ -1,5 +1,13 @@
-"""Local speech-to-text: faster-whisper (multilingual) + sounddevice mic capture."""
-from typing import Callable
+"""Local speech-to-text: faster-whisper (multilingual) + sounddevice mic capture.
+
+Streaming: while you talk, every pause (~0.5 s) closes a chunk that is transcribed right away in the
+background, and the words appear as you go. Pressing Done only has to finish the last few words.
+Speed: model preloaded, greedy decoding, no timestamps, language detected once and reused.
+"""
+import queue
+import threading
+import time
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -7,37 +15,106 @@ from .hardware import Hardware
 from .models import whisper_size
 
 RATE = 16000
+BLOCK = 480                # 30 ms mic blocks
+PAUSE_BLOCKS = 17          # ~0.5 s of quiet ends a chunk
+MIN_CHUNK_S, MAX_CHUNK_S = 1.0, 12.0
 
 
 class STT:
-    def __init__(self, hw: Hardware, status: Callable[[str], None]):
+    def __init__(self, hw: Hardware, status: Callable):
         self.hw, self.status = hw, status
         self.model = None
         self.stream = None
-        self.frames: list = []
+        self.load_lock = threading.Lock()
 
-    def start(self) -> None:
+    def warm(self) -> None:
+        """Load in the background so the first Talk doesn't wait for it."""
+        threading.Thread(target=self._load, args=(False,), daemon=True).start()
+
+    def _load(self, show: bool = True):
+        with self.load_lock:
+            if self.model is None:
+                from faster_whisper import WhisperModel
+
+                if show:
+                    self.status("Getting speech ready (first time only)...", "busy")
+                self.model = WhisperModel(whisper_size(self.hw), device="cpu", compute_type="int8",
+                                          cpu_threads=self.hw.threads)
+                list(self.model.transcribe(np.zeros(RATE, np.float32), language="en")[0])  # warm up kernels
+            return self.model
+
+    def _transcribe(self, audio: np.ndarray) -> str:
+        segments, info = self._load().transcribe(
+            audio,
+            language=self.lang,                # None on first chunk -> detected, then reused
+            beam_size=1,
+            condition_on_previous_text=False,
+            without_timestamps=True,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 300},
+            initial_prompt=self.text or None,  # previous words keep spelling/context consistent
+        )
+        text = " ".join(s.text.strip() for s in segments).strip()
+        if self.lang is None and text:
+            self.lang = info.language
+        return text
+
+    def start(self, on_text: Optional[Callable[[str], None]] = None) -> None:
+        """Start listening. on_text(full_text_so_far) is called as chunks finish."""
         import sounddevice as sd
 
-        self.frames = []
-        self.stream = sd.InputStream(
-            samplerate=RATE, channels=1, dtype="float32",
-            callback=lambda data, *_: self.frames.append(data.copy()),
-        )
+        self.on_text = on_text or (lambda _t: None)
+        self.lang, self.text = None, ""
+        self.chunk: list = []
+        self.quiet, self.voiced = 0, False
+        self.noise = 0.004
+        self.last_voice = None  # time of last speech; None until they start talking
+        self.chunks: queue.Queue = queue.Queue()
+        self.worker = threading.Thread(target=self._work, daemon=True)
+        self.worker.start()
+        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=BLOCK,
+                                     callback=self._on_audio)
         self.stream.start()
+
+    def _on_audio(self, data, *_):
+        block = data[:, 0].copy()
+        self.chunk.append(block)
+        level = float(np.sqrt(np.mean(block ** 2)))
+        if level > self.noise * 3:
+            self.voiced, self.quiet = True, 0
+            self.last_voice = time.monotonic()
+        else:
+            self.quiet += 1
+            self.noise = 0.95 * self.noise + 0.05 * level  # track background noise
+        secs = len(self.chunk) * BLOCK / RATE
+        if (self.voiced and self.quiet >= PAUSE_BLOCKS and secs >= MIN_CHUNK_S) or secs >= MAX_CHUNK_S:
+            self._cut()
+
+    def _cut(self):
+        if self.chunk and self.voiced:
+            self.chunks.put(np.concatenate(self.chunk))
+        self.chunk, self.voiced, self.quiet = [], False, 0
+
+    def _work(self):
+        while (audio := self.chunks.get()) is not None:
+            try:
+                piece = self._transcribe(audio)
+            except Exception:
+                piece = ""
+            if piece:
+                self.text = (self.text + " " + piece).strip()
+                self.on_text(self.text)
+
+    def silent_for(self) -> float:
+        """Seconds of quiet since they last spoke (0 if they haven't spoken yet)."""
+        return time.monotonic() - self.last_voice if self.last_voice else 0.0
 
     def stop_and_transcribe(self) -> str:
         self.stream.stop()
         self.stream.close()
         self.stream = None
-        if not self.frames:
-            return ""
-        audio = np.concatenate(self.frames).flatten()
-        if self.model is None:
-            from faster_whisper import WhisperModel
-
-            size = whisper_size(self.hw)
-            self.status(f"Loading speech model ({size})...")
-            self.model = WhisperModel(size, device="cpu", compute_type="int8")
-        segments, _ = self.model.transcribe(audio, beam_size=5, vad_filter=True)
-        return " ".join(s.text.strip() for s in segments).strip()
+        self.voiced = True  # always send the tail
+        self._cut()
+        self.chunks.put(None)
+        self.worker.join()
+        return self.text

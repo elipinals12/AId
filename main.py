@@ -19,12 +19,6 @@ def main():
             pass
         return
     install.self_install()
-    if sys.platform == "win32":
-        try:  # crisp text on high-DPI screens
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
-            pass
     from aid.ui import run
     run()
 
