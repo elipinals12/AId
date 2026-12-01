@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 
 import customtkinter as ctk
 
@@ -107,8 +108,24 @@ class App:
 
     # ---------- layout ----------
     def btn(self, parent, text, cmd, color=GREY, hover=GREY_HI, font=None, **kw):
-        return ctk.CTkButton(parent, text=text, command=cmd, fg_color=color, hover_color=hover,
-                             text_color=TEXT, font=font or self.f_big, corner_radius=12, **kw)
+        b = ctk.CTkButton(parent, text=text, command=cmd, fg_color=color, hover_color=hover,
+                          text_color=TEXT, font=font or self.f_big, corner_radius=12, **kw)
+        self.buttons = [x for x in getattr(self, "buttons", []) if x.winfo_exists()] + [b]
+        self._center_text(b)
+        return b
+
+    @staticmethod
+    def _center_text(b):
+        """Tk centres ascent+descent, so text without descenders sits ~0.12em high.
+        Nudge the label down so capital letters are optically centred (top pad 2x = shift 1x in the grid)."""
+        lab = getattr(b, "_text_label", None)
+        if lab is None:
+            return
+        f = b.cget("font")
+        m = f.metrics()
+        em = abs(tkfont.Font.cget(f, "size"))  # real pixels (CTkFont.cget returns its unscaled size)
+        cap = 0.71 * em                         # cap height of typical sans fonts (Helvetica/Arial/Segoe)
+        lab.grid_configure(pady=(max(0, round(m["descent"] - m["ascent"] + cap)), 0))
 
     def _build(self):
         r = self.root
@@ -119,7 +136,7 @@ class App:
         top.pack(fill="x", padx=pad, pady=(pad, 0))
         self.settings_btn = self.btn(top, "Settings", self.open_settings, font=self.f_small)
         self.settings_btn.pack(side="right")
-        self.flip_btn = self.btn(top, "", self.flip, font=self.f_small, width=44)
+        self.flip_btn = self.btn(top, "\u25c0", self.flip, font=self.f_small, width=44)
         self.flip_btn.pack(side="right", padx=(0, 8))
         self.new_btn = self.btn(top, "New chat", self.new_chat, font=self.f_small)
         self.new_btn.pack(side="left")
@@ -160,6 +177,10 @@ class App:
         self.entry.bind("<KP_Enter>", self._enter)
 
         self.entry.bind("<KeyRelease>", lambda _e: self.schedule_prewarm())
+        # grow with the text (typed, spoken or pasted) and when re-wrapped by a width change
+        self.entry_lines = 0
+        self.entry._textbox.bind("<<Modified>>", self._entry_changed)
+        self.entry._textbox.bind("<Configure>", lambda _e: self.root.after_idle(self._grow_entry), add="+")
 
         # "screen added" chip above the input, shown while a screenshot is waiting to be sent
         self.chip = ctk.CTkFrame(bottom, fg_color=FIELD, corner_radius=12)
@@ -227,15 +248,41 @@ class App:
         self.on_send()
         return "break"
 
+    def _entry_changed(self, _e=None):
+        self.entry._textbox.edit_modified(False)  # re-arm: <<Modified>> only fires on the first change
+        self.root.after_idle(self._grow_entry)
+
+    def _grow_entry(self):
+        """Input box height follows its wrapped lines: 3 at least, up to ~40% of the window, then it scrolls."""
+        t = self.entry._textbox
+        try:
+            n = t.count("1.0", "end-1c", "displaylines")
+            n = (n[0] if isinstance(n, tuple) else n or 0) + 1
+        except tk.TclError:
+            return
+        line = self.f_body.metrics("linespace")
+        most = max(3, int(self.root.winfo_height() * 0.4 / line))
+        n = max(3, min(n, most))
+        if n == self.entry_lines:
+            return
+        self.entry_lines = n
+        pad = 2 * 12 + 4  # CTkTextbox inner padding (= corner radius) top + bottom, plus a little air
+        self.entry.configure(height=n * line / self.scale + pad)  # ctk applies its scaling to height
+        t.see("insert")
+
     def apply_text_size(self):
         s = SIZES.get(self.cfg["text_size"], SIZES["Normal"])
         self.f_body.configure(size=s)
         self.f_big.configure(size=s + 4)
         self.f_small.configure(size=max(15, s - 4))
-        self.entry.configure(height=int(s * 4.2))  # ~3 lines visible
+        self.entry_lines = 0  # force a re-measure with the new font
+        self.root.after_idle(self._grow_entry)
         self.talk_btn.configure(height=int(s * 2.4))
         for b in (self.type_btn, self.stop_btn, self.screen_btn):
             b.configure(height=int(s * 1.9))
+        for b in getattr(self, "buttons", []):
+            if b.winfo_exists():
+                self._center_text(b)
         self.root.after_idle(self._rewrap)
 
     def _set_icon(self):
@@ -270,14 +317,15 @@ class App:
         frame = int((40 if platform.system() != "Darwin" else 28) * sc)  # title bar
         left = x if self.cfg["side"] == "left" else x + w - width
         self.docking = True
-        self._unsnap()
-        tk.Tk.geometry(self.root, f"{width}x{h - frame}+{left}+{y}")  # exact pixels (skip ctk scaling)
+        self.dock_gen = getattr(self, "dock_gen", 0) + 1  # a newer dock (fast double click) wins
+        gen = self.dock_gen
         tk.Tk.minsize(self.root, int(360 * sc), int(480 * sc))
+        tk.Tk.geometry(self.root, f"{width}x{h - frame}+{left}+{y}")  # exact pixels (skip ctk scaling)
         self.flip_btn.configure(text="\u25b6" if self.cfg["side"] == "left" else "\u25c0")
-        self.root.after(300, lambda: self._fit_frame(left, y, width, h))
+        self.root.after(300, lambda: self._fit_frame(gen, left, y, width, h, frame, retried=False))
 
     def _unsnap(self):
-        """Snapped/tiled/maximized windows ignore move requests, so clear that state first."""
+        """Clear snapped/tiled/maximized state, which makes the window manager ignore moves."""
         try:
             if platform.system() == "Linux":
                 # Tk can't see a WM tile (zoomed reads 0), but toggling zoomed clears it
@@ -289,12 +337,23 @@ class App:
         except Exception:
             pass
 
-    def _fit_frame(self, left, y, width, h):
-        """Now that the window is shown, measure the real title bar and fit exactly into the work area."""
-        title = max(0, self.root.winfo_rooty() - y)  # frame placed at y; client starts below the title bar
+    def _fit_frame(self, gen, left, y, width, h, frame, retried):
+        """After the WM has acted: if it ignored the move (window was snapped), unsnap and try once more.
+        Then measure the real title bar and fit exactly into the work area."""
+        if gen != self.dock_gen:
+            return
+        r = self.root
+        gw, _gh, gx, _gy = map(int, re.match(r"(\d+)x(\d+)\+?(-?\d+)\+?(-?\d+)", tk.Tk.geometry(r)).groups())
+        moved = abs(gx - left) <= 16 and abs(gw - width) <= 16
+        if not moved and not retried:
+            self._unsnap()
+            r.after(200, lambda: (tk.Tk.geometry(r, f"{width}x{h - frame}+{left}+{y}"),
+                                  r.after(300, lambda: self._fit_frame(gen, left, y, width, h, frame, True))))
+            return
+        title = max(0, r.winfo_rooty() - y)  # frame placed at y; client starts below the title bar
         if title:
-            tk.Tk.geometry(self.root, f"{width}x{h - title}+{left}+{y}")
-        self.root.after(300, lambda: setattr(self, "docking", False))
+            tk.Tk.geometry(r, f"{width}x{h - title}+{left}+{y}")
+        r.after(300, lambda: gen == self.dock_gen and setattr(self, "docking", False))
 
     def flip(self):
         self.cfg.set("side", "left" if self.cfg["side"] == "right" else "right")
