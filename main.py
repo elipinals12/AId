@@ -8,6 +8,15 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
+if getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
+    # mic library ships inside the app; use the system's if it has one
+    import ctypes.util
+
+    _find = ctypes.util.find_library
+    _bundled = os.path.join(getattr(sys, "_MEIPASS", ""), "libportaudio.so.2")
+    ctypes.util.find_library = lambda name: _find(name) or (
+        _bundled if name == "portaudio" and os.path.exists(_bundled) else None)
+
 from aid import install
 
 

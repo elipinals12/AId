@@ -1,24 +1,41 @@
 # AId
 
-## Download
+# ⬇️ Get AId
 
-**Click your computer below. The download starts by itself.**
+## 🪟 Windows
 
-### 🪟 Windows
-1. Click **[Download AId for Windows](https://github.com/elipinals12/AId/releases/latest/download/AId.exe)**
-2. Open the file `AId.exe` (bottom of your browser, or your **Downloads** folder).
-3. If a blue box says "Windows protected your PC": click **More info**, then **Run anyway**.
+### 1. Click: **[Download AId for Windows](https://github.com/elipinals12/AId/releases/latest/download/AId.exe)**
+### 2. Open the downloaded file.
+If a blue box says *"Windows protected your PC"*: click **More info**, then **Run anyway**.
 
-### 🍎 Mac (2020 or newer, M1/M2/M3/M4)
-1. Click **[Download AId for Mac](https://github.com/elipinals12/AId/releases/latest/download/AId-macos.zip)**
-2. Open your **Downloads** folder and double-click `AId-macos.zip`, then double-click **AId**.
-3. If the Mac says it can't open it: open **System Settings**, then **Privacy & Security**, scroll down, click **Open Anyway**.
+## 🍎 Mac
 
-### 🐧 Linux
-1. Click **[Download AId for Linux](https://github.com/elipinals12/AId/releases/latest/download/AId-linux.tar.gz)**
-2. Open your **Downloads** folder, right-click `AId-linux.tar.gz`, choose **Extract Here**, then double-click **AId**.
+### 1. Press **⌘ Command + Space**, type **Terminal**, press **Enter**.
+### 2. Copy this line, paste it in the window, press **Enter**:
+```
+curl -fsSL https://github.com/elipinals12/AId/releases/latest/download/install.sh | sh
+```
 
-**That's it.** The first time, AId gets its brain from the internet (a few GB; a bar shows how long). After that it works without internet, and you'll find AId in your apps like any other program.
+## 🐧 Linux
+
+### 1. Press **Ctrl + Alt + T** to open Terminal.
+### 2. Copy this line, paste it (**Ctrl + Shift + V**), press **Enter**:
+```
+curl -fsSL https://github.com/elipinals12/AId/releases/latest/download/install.sh | sh
+```
+
+### ✅ Done. AId opens by itself and is added to your apps. The first time it downloads its AI (a few GB, a bar shows progress). After that it works without internet.
+
+<details>
+<summary>Other ways to install</summary>
+
+- **Windows, no warning box:** right-click Start, choose **Terminal** or **PowerShell**, paste and press Enter:
+  `irm https://github.com/elipinals12/AId/releases/latest/download/install.ps1 | iex`
+- **Mac, by download:** [Apple chip (M1 and newer)](https://github.com/elipinals12/AId/releases/latest/download/AId-macos.zip) or [Intel](https://github.com/elipinals12/AId/releases/latest/download/AId-macos-intel.zip). Open the zip, then open **AId**. If the Mac blocks it: **System Settings**, **Privacy & Security**, scroll down, **Open Anyway**.
+- **Linux, by download:** [AId-linux.tar.gz](https://github.com/elipinals12/AId/releases/latest/download/AId-linux.tar.gz). Right-click it, **Extract Here**, double-click **AId**.
+- All versions: [Releases page](https://github.com/elipinals12/AId/releases)
+
+</details>
 
 ---
 
@@ -43,15 +60,26 @@ A small, free AI helper that runs entirely on your own computer. It stays on top
 
 ## Install details
 
-On first launch AId copies itself to the normal place for apps, adds a shortcut, and reopens from there. Opening a newer download later updates it in place. Opening AId a second time just brings the existing window to the front. Interrupted downloads resume.
+`install.sh` (Mac/Linux) and `install.ps1` (Windows) download the right file from the latest release, put it in place and open it; files fetched this way skip the Gatekeeper/SmartScreen prompts. Opened any other way, on first launch AId copies itself to the normal place for apps, adds a shortcut, and reopens from there. Opening a newer download later updates it in place. Opening AId a second time just brings the existing window to the front. Interrupted downloads resume.
 
 | OS | File | Installs to |
 |---|---|---|
 | Windows | `AId.exe` | `%LOCALAPPDATA%\Programs\AId`, with Desktop and Start-menu shortcuts |
-| macOS (Apple Silicon) | `AId-macos.zip` | `/Applications` (or `~/Applications`) |
+| macOS | `AId-macos.zip` (Apple chip), `AId-macos-intel.zip` (Intel) | `/Applications` (or `~/Applications`) |
 | Linux | `AId-linux.tar.gz` | `~/.local/bin/AId`, with menu and Desktop entries |
 
 All releases: [github.com/elipinals12/AId/releases](https://github.com/elipinals12/AId/releases)
+
+## System requirements
+
+| | Needs |
+|---|---|
+| Windows | Windows 10 or 11, 64-bit (also Windows 11 on ARM) |
+| Mac | macOS 11 or newer, Apple chip or Intel |
+| Linux | 64-bit Intel/AMD; Ubuntu 20.04+, Debian 11+, Mint 20+, Fedora 34+ or similar; X11 session for typing and screenshots |
+| Memory | 8 GB minimum, 16 GB or more recommended |
+| Disk | about 5 GB free (more for bigger models) |
+| Internet | only for the first download and when you pick a new language or model |
 
 ## Models
 
@@ -90,9 +118,9 @@ For NVIDIA GPU speed, install llama-cpp-python with `CMAKE_ARGS="-DGGML_CUDA=on"
 
 ## Build
 
-To build locally, run `pip install pyinstaller && python build.py`. The output goes to `dist/`. To publish a release, push a tag such as `v0.2.0`, and CI builds all three files.
+To build locally, run `pip install pyinstaller && python build.py`. The output goes to `dist/`. To publish a release, push a tag such as `v0.2.0`; CI builds Windows, Mac (Apple chip + Intel) and Linux (on Debian 11 for older distros), and attaches the install scripts.
 
 ## Notes
 
-- Linux: typing and screenshots need X11, because Wayland blocks both. Voice input needs `libportaudio2`.
+- Linux: typing and screenshots need X11, because Wayland blocks both. The microphone library (PortAudio) is bundled; a system copy is used if present.
 - macOS: allow Microphone, Accessibility (for typing) and Screen Recording (for Show my screen) when asked.

@@ -34,6 +34,13 @@ args = [
     # exe/app icon: .ico on Windows, PyInstaller converts the png to .icns on macOS (needs Pillow)
     "--icon=" + ("icon.ico" if system == "Windows" else "icon.png"),
 ]
+if system == "Linux":  # bundle the mic library: many distros don't have it installed
+    import re
+
+    out = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True).stdout
+    m = re.search(r"libportaudio\.so\.2 .*=> (\S+)", out)
+    if m:
+        args.append(f"--add-binary={m.group(1)}:.")
 # macOS: .app bundle must be onedir (onefile .app is deprecated and slow to start)
 args.append("--onedir" if system == "Darwin" else "--onefile")
 if system != "Linux":

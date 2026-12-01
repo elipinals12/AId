@@ -41,10 +41,13 @@ def _relaunch(cmd: list[str]) -> None:
 def _windows(exe: Path) -> None:
     dest_dir = Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData" / "Local") / "Programs" / "AId"
     dest = dest_dir / "AId.exe"
-    if exe.resolve() == dest.resolve():
+    here = exe.resolve() == dest.resolve()
+    desktop_lnk = HOME / "Desktop" / "AId.lnk"
+    if here and desktop_lnk.exists():
         return
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(exe, dest)
+    if not here:  # downloaded copy: install it
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(exe, dest)
     q = lambda p: str(p).replace("'", "''")  # PowerShell single-quote escape
     ps = (
         "$s=New-Object -ComObject WScript.Shell;"
@@ -53,7 +56,8 @@ def _windows(exe: Path) -> None:
     )
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                    creationflags=0x08000000, timeout=30)  # no console flash
-    _relaunch([str(dest)])
+    if not here:
+        _relaunch([str(dest)])
 
 
 def _mac(exe: Path) -> None:
@@ -75,11 +79,14 @@ def _mac(exe: Path) -> None:
 
 def _linux(exe: Path) -> None:
     dest = HOME / ".local" / "bin" / "AId"
-    if exe.resolve() == dest.resolve():
+    here = exe.resolve() == dest.resolve()
+    apps = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "applications"
+    if here and (apps / "aid.desktop").exists():
         return
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(exe, dest)
-    dest.chmod(0o755)
+    if not here:  # downloaded copy: install it
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(exe, dest)
+        dest.chmod(0o755)
     icon = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "AId" / "icon.png"
     icon.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(asset("icon.png"), icon)
@@ -87,7 +94,6 @@ def _linux(exe: Path) -> None:
         "[Desktop Entry]\nType=Application\nName=AId\nComment=Simple computer helper\n"
         f"Exec={dest}\nIcon={icon}\nStartupWMClass=Aid\nTerminal=false\nCategories=Utility;\n"
     )
-    apps = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "applications"
     apps.mkdir(parents=True, exist_ok=True)
     (apps / "aid.desktop").write_text(entry)
     desktop = HOME / "Desktop"
@@ -96,7 +102,8 @@ def _linux(exe: Path) -> None:
         d.write_text(entry)
         d.chmod(0o755)
         subprocess.run(["gio", "set", str(d), "metadata::trusted", "true"], capture_output=True, timeout=10)
-    _relaunch([str(dest)])
+    if not here:
+        _relaunch([str(dest)])
 
 
 def self_install() -> None:

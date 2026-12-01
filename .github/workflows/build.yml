@@ -5,51 +5,86 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write  # attach files to the release
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            artifact: AId-windows
+          - os: windows-latest      # Windows 10/11 (also runs on Windows on ARM via emulation)
             file: dist/AId.exe
-          - os: macos-14          # Apple Silicon, Metal build
-            artifact: AId-macos
+          - os: macos-14            # Apple Silicon, Metal
             file: dist/AId-macos.zip
-          - os: ubuntu-22.04      # older glibc = runs on more distros
-            artifact: AId-linux
-            file: dist/AId-linux.tar.gz
+          - os: macos-13            # Intel Macs, CPU only
+            file: dist/AId-macos-intel.zip
+            cmake: -DGGML_METAL=OFF
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Linux build deps
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2 espeak-ng python3-tk
       - name: Install deps
         shell: bash
+        env:
+          CMAKE_ARGS: ${{ matrix.cmake }}
         run: |
           python -m pip install --upgrade pip
-          # prebuilt CPU wheel on Win/Linux (avoid compiling); macOS wheel includes Metal
+          # prebuilt CPU wheel on Windows (avoid compiling); macOS wheel includes Metal
           pip install llama-cpp-python --prefer-binary --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
           pip install -r requirements.txt pyinstaller
       - name: Build
         run: python build.py
       - name: Zip mac app
         if: runner.os == 'macOS'
-        run: cd dist && ditto -c -k --keepParent AId.app AId-macos.zip
-      - name: Tar linux binary (keeps the run permission)
-        if: runner.os == 'Linux'
-        run: cd dist && tar czf AId-linux.tar.gz AId
+        run: cd dist && ditto -c -k --keepParent AId.app "$(basename ${{ matrix.file }})"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ matrix.os }}
           path: ${{ matrix.file }}
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.file }}
+
+  linux:
+    # built on Debian 11 (glibc 2.31) so it runs on Ubuntu 20.04+, Debian 11+, Mint 20+, Fedora 34+ and similar
+    runs-on: ubuntu-latest
+    container: python:3.11-bullseye
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build deps
+        run: apt-get update && apt-get install -y libportaudio2 cmake build-essential binutils
+      - name: Install deps
+        env:
+          CMAKE_ARGS: -DGGML_NATIVE=OFF  # portable CPU build (no "illegal instruction" on older CPUs)
+        run: |
+          python -m pip install --upgrade pip
+          pip install llama-cpp-python --no-binary llama-cpp-python
+          pip install -r requirements.txt pyinstaller
+      - name: Build
+        run: python build.py && cd dist && tar czf AId-linux.tar.gz AId
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/AId-linux.tar.gz
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/AId-linux.tar.gz
+
+  installers:
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            install.sh
+            install.ps1
