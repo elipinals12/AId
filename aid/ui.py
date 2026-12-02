@@ -171,7 +171,10 @@ class App:
         self.root.bind_all("<Button>", self._touch, add="+")
         if update.enabled():
             self.run_bg(self._updates)
-        self.reload_model()
+        if os.environ.get("AID_SMOKE"):  # CI start-up test: window up, then quit
+            self.root.after(4000, self.root.destroy)
+        else:
+            self.reload_model()
 
     @property
     def history(self) -> list[dict]:

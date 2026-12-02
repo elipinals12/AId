@@ -18,6 +18,18 @@ if getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
         _bundled if name == "portaudio" and os.path.exists(_bundled) else None)
 
 from aid import install
+from aid.paths import config_dir
+
+SMOKE = os.environ.get("AID_SMOKE")  # CI: start up, load every library, open the window, quit
+
+
+def smoke_imports():
+    import ctranslate2, faster_whisper, mss, numpy, onnxruntime, pyautogui, pyperclip, sounddevice  # noqa
+    import espeakng_loader, kokoro_onnx  # noqa
+    from phonemizer.backend.espeak.wrapper import EspeakWrapper
+    EspeakWrapper.set_library(espeakng_loader.get_library_path())
+    import llama_cpp
+    llama_cpp.llama_supports_gpu_offload()
 
 
 def main():
@@ -36,9 +48,26 @@ def main():
         update.cleanup()
     except Exception:
         pass  # old copy still closing (Windows locks it): removed next time
+    if SMOKE:
+        smoke_imports()
     from aid.ui import run
     run()
+    if SMOKE:
+        os._exit(0)  # don't wait on background threads
 
 
 if __name__ == "__main__":
-    main()
+    # crashes go to crash.log in the settings folder (windowed apps have no console)
+    import faulthandler
+    import traceback
+
+    log = open(config_dir() / "crash.log", "w")
+    faulthandler.enable(log)  # also hard crashes inside native libraries
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException:
+        traceback.print_exc(file=log)
+        log.flush()
+        sys.exit(1)
