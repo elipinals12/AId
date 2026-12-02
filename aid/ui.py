@@ -1165,7 +1165,10 @@ class App:
             if step_aside:
                 self.ui(self.root.withdraw)
                 time.sleep(0.7)
+            self.cancel = False
             for i, a in enumerate(actions):
+                if self.cancel:  # Stop / New chat: no more keys
+                    break
                 control.run(a)
                 nxt = actions[i + 1] if i + 1 < len(actions) else None
                 time.sleep(1.5 if a.kind == "keys" and nxt and nxt.kind == "type" else 0.3)  # a window may be opening
