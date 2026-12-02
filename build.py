@@ -62,4 +62,12 @@ if system == "Darwin":
     })
     with open(plist_path, "wb") as f:
         plistlib.dump(plist, f)
+    # X11 libraries PyInstaller picks up from Homebrew (screenshot library's Linux code path): never used on a
+    # Mac, and Homebrew builds need the newest macOS -> drop them
+    import pathlib
+    import re as _re
+
+    for f in pathlib.Path("dist/AId.app/Contents").rglob("*"):
+        if _re.match(r"lib(X11|Xau|Xdmcp|xcb)[\w.-]*\.dylib$", f.name) and (f.is_file() or f.is_symlink()):
+            f.unlink()
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", "dist/AId.app"], check=True)  # ad-hoc re-sign

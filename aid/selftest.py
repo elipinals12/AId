@@ -187,7 +187,7 @@ def run() -> int:
         time.sleep(0.5)
         stt.cancel()
 
-    @step("update check (GitHub)")
+    @step("update check (GitHub)", optional=True)
     def _():
         from . import update
         check(update._ver("v0.2.10") > update._ver("0.2.9") > update._ver("0.0.0"), "version order")

@@ -60,6 +60,9 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()  # packaged app: a helper process must not start a second AId
     # crashes go to crash.log in the settings folder (windowed apps have no console)
     import faulthandler
     import traceback

@@ -1497,7 +1497,7 @@ class App:
             else:
                 adv.pack(fill="x", padx=16, pady=(0, 8), after=adv_btn)
                 adv_btn.configure(text=t("Advanced") + "  ▾")
-            fit()
+            fit_window()
             if adv.winfo_ismapped():  # scroll it into view
                 win.after(50, lambda: body._parent_canvas.yview_moveto(1.0))
         adv_btn.configure(command=toggle)
@@ -1538,13 +1538,13 @@ class App:
         close = self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44)
         close.pack(side="bottom", fill="x", padx=16, pady=(8, 16), before=body)  # always visible
 
-        def fit():  # as tall as the settings need, but never taller than the screen
+        def fit_window():  # as tall as the settings need, but never taller than the screen
             win.update_idletasks()
             room = self.root.winfo_screenheight() * 0.85 - close.winfo_reqheight() - 40
             px = min(body.winfo_reqheight(), room)
             k = ctk.ScalingTracker.get_widget_scaling(body)
             body.configure(height=max(150, px / k), width=min(body.winfo_reqwidth() + 10, self.root.winfo_screenwidth() * 0.9) / k)
-        fit()
+        fit_window()
 
     def _info_text(self) -> str:
         llm = self.llm
