@@ -82,7 +82,7 @@ _patch_buttons()
 
 
 def clamp(v, lo, hi):
-    return max(lo, min(hi, int(v)))
+    return int(max(lo, min(hi, v)))
 
 
 def work_area(root) -> tuple[int, int, int, int]:
@@ -438,7 +438,7 @@ class App:
         x, y, w, h = work_area(self.root)
         sc = self.scale
         width = self.cfg["width"] or clamp(w * 0.28, 440 * sc, 720 * sc)
-        width = min(width, w)
+        width = int(min(width, w))
         frame = int((40 if platform.system() != "Darwin" else 28) * sc)  # title bar
         left = x if self.cfg["side"] == "left" else x + w - width
         self.docking = True
