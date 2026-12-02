@@ -145,6 +145,7 @@ class App:
                 pass
         self.last_active = time.monotonic()
         self.heard_at = 0.0             # when the last spoken words showed up in the box
+        self.queued, self.queue_job = None, None  # question sent while busy: goes out once ready
         self.chat_list = None          # the "Chats" panel, when open
         self.acting = False            # pressing keys / typing right now (mic stays shut)
         self.pending_yes = None        # consent card waiting for a spoken/typed "yes" or "no"
@@ -672,7 +673,8 @@ class App:
                 if self.history:
                     llm.prewarm(self.history, "")
             except Exception as e:
-                self.set_status(t("Couldn't switch models ({e})", e=e))
+                self.load_failed = True  # status click retries; without this AId sat with no model
+                self.set_status(t("Couldn't switch models ({e})", e=e) + " " + t("Click here to try again."))
                 return
         self.idle_status()
 
@@ -698,11 +700,16 @@ class App:
         return text
 
     def on_send(self):
+        if self.recording:  # typed while the mic was open: the typed words win
+            self._stop_listening()
         text = self._take_input()
         if text:
             self.ask(text)
         elif self.attached:  # screen added, no question: ask the obvious one
             self.ask(t("What is on my screen? Tell me simply what to do next."))
+        else:  # never a silent click
+            self.set_status(t("Type your question in the box first, then press Send."))
+            self.entry.focus_set()
 
     def on_screen(self):
         """One click: hide, grab the screen, come back with it attached to the next question."""
@@ -736,6 +743,7 @@ class App:
     def on_stop(self):
         """Stop everything in flight: the answer (llama.cpp aborts mid-read), looking, searching, voice, mic."""
         self.cancel = True
+        self.queued = None
         self.tts.stop()
         if self.pending_yes:  # a "may I?" card waiting: that's a no
             self.pending_yes(False)
@@ -754,10 +762,15 @@ class App:
             if yes or control.NO.match(text):
                 return
         if not self.llm or not self.lock.acquire(blocking=False):
-            self.set_status(t("One moment, I'm still busy... (your question is kept below)"))
-            self.entry.delete("1.0", "end")  # don't lose what they typed or said
+            # still loading or busy: keep the question and send it by itself once ready
+            self.set_status(t("One moment... I'll send your question as soon as I'm ready."), BUSY)
+            self.entry.delete("1.0", "end")
             self.entry.insert("1.0", text)
+            self.queued = text
+            if not self.queue_job:
+                self.queue_job = self.root.after(500, self._send_queued)
             return
+        self.queued = None
         self.cancel = False
         self.tts.stop()
         if self.chat_list:
@@ -769,6 +782,21 @@ class App:
         self.ai_label = self.bubble("...", mine=False)
         rec = self.chat_rec
         self.run_bg(lambda: self._answer(text, uri, shot, rec))
+
+    def _send_queued(self):
+        self.queue_job = None
+        text = self.queued
+        if not text or self.entry.get("1.0", "end").strip() != text:  # stopped, or they changed it
+            self.queued = None
+            return
+        if self.load_failed:
+            self.queued = None
+            return
+        if self.llm and not self.lock.locked():
+            self.entry.delete("1.0", "end")
+            self.ask(text)
+        else:
+            self.queue_job = self.root.after(500, self._send_queued)
 
     def _search(self, query: str):
         """Search in the background while the user watches the sources go by. -> (text for the AI, sites)"""
