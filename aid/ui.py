@@ -35,27 +35,37 @@ RED, RED_HI = "#8e3a4f", "#a3455c"
 BLUE, BLUE_HI = "#34508c", "#3e5ea2"
 GREY, GREY_HI = "#2d2a3d", "#3a3650"
 BORDER = "#4b4664"  # thin edge on every button
-RADIUS = 16
+RADIUS = 8  # slightly rounded
 WELCOME = ("Hi! I'm AId.\nType a question below, or press Talk and say it.\n"
            "Press \"Show my screen\" and I can see what you see.")
 BUSY = "busy"  # progress value: animated bar, no percentage
 
 
+def _font_box(b):
+    """(ascent, descent, pixel size) of the button label's real font. CustomTkinter scales fonts for the
+    screen, so the CTkFont object itself has the wrong size on high-DPI screens."""
+    lab = b._text_label
+    f = lab.cget("font")
+    tkc = lab.tk.call
+    a, d = int(tkc("font", "metrics", f, "-ascent")), int(tkc("font", "metrics", f, "-descent"))
+    size = int(tkc("font", "actual", f, "-size"))
+    return a, d, (-size if size < 0 else size * lab.winfo_fpixels("1p"))
+
+
 def _optical_center(b):
-    """Tk centres the ascent+descent box, so capitals sit high (Nimbus Sans/Helvetica: ~0.13em).
-    Pad the label so capitals are centred. Measured on the label's real font: CustomTkinter scales
-    fonts for the screen, so the CTkFont object itself has the wrong size on high-DPI screens."""
-    lab = getattr(b, "_text_label", None)
-    if lab is None:
+    """Tk centres the ascent+descent box, and the room below the baseline (for g, p, y) makes text sit high.
+    Pad the label so mixed-case text looks centred, and make the button tall enough that it never spills out."""
+    if getattr(b, "_text_label", None) is None:
         return
     try:
-        f = lab.cget("font")
-        tkc = lab.tk.call
-        a, d = int(tkc("font", "metrics", f, "-ascent")), int(tkc("font", "metrics", f, "-descent"))
-        size = int(tkc("font", "actual", f, "-size"))
-        px = -size if size < 0 else size * lab.winfo_fpixels("1p")
-        shift = round(a - d - 0.71 * px)  # 0.71: cap height of common sans fonts
-        lab.grid_configure(pady=(max(0, -shift), max(0, shift)))
+        a, d, px = _font_box(b)
+        shift = round(d + 0.71 * px - a)  # 0.71 em: cap height of common sans fonts
+        top, bottom = max(0, shift), max(0, -shift)
+        b._text_label.grid_configure(pady=(top, bottom))
+        k = b._apply_widget_scaling(1.0)
+        need = (a + d + top + bottom + 8) / k + 2 * max(b._border_width + 1, b._border_spacing)
+        if b._desired_height < need:
+            b.configure(height=math.ceil(need))
     except Exception:
         pass
 
@@ -133,8 +143,8 @@ class App:
         self.scale = self._screen_scale()
         self.hw = hardware.detect()
         self.llm = None
-        self.stt = STT(self.hw, self.set_status)
         self.tts = TTS(self.bg_progress)  # voice download is background work
+        self.stt = STT(self.hw, self.set_status, deaf=self.tts.speaking)  # never hears its own voice
         self.tr = Translator(self.hw.threads, self.bg_progress)  # only used for languages the AI is weak in
         self.pack_lock = threading.Lock()
         self.chat_rec = chats.Chat()  # saved on disk after the first answer
@@ -808,15 +818,27 @@ class App:
         sites: list = []
 
         def seen(src):
+            if self.cancel:
+                return
             if src.site not in sites:
                 sites.append(src.site)
             if not self.cancel:
                 self.set_status(t("Reading {site}...", site=src.site), BUSY)
             self.ui(lambda txt=head + "\n" + "\n".join("  • " + x for x in sites[-6:]): self.stream_to_ai(txt))
-        try:
-            found = search.gather(query, seen, lambda: self.cancel)
-        except Exception:
-            found = []
+        box: dict = {}
+
+        def run():
+            try:
+                box["found"] = search.gather(query, seen, lambda: self.cancel)
+            except Exception:
+                pass
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        while th.is_alive() and not self.cancel:  # slow sites keep loading on their own; Stop doesn't wait
+            th.join(0.1)
+        if self.cancel:
+            return None, []
+        found = box.get("found") or []
         if not found:
             return ("(The web search found nothing; maybe there is no internet. Answer from what you know "
                     "and say it may be out of date.)"), []
@@ -844,8 +866,10 @@ class App:
             self.root.withdraw()  # so we are not in the shot
             self.root.after(400, grab)
         self.ui(hide)
-        done.wait(15)
-        return box.get("shot")
+        for _ in range(150):
+            if done.wait(0.1) or self.cancel:
+                break
+        return None if self.cancel else box.get("shot")
 
     def _answer(self, text: str, uri, shot, rec):
         try:

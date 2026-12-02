@@ -96,7 +96,7 @@ def system_prompt() -> str:
            "own line and wait for the result:")
     if web:
         net += ("\n  [SEARCH: your search words] searches the internet. For facts that change: news, weather, prices, "
-                "scores, opening hours, who holds a job now, newest versions. Not for computer help you already know.")
+                "scores, opening hours, who holds a job now. Never for computer help, how-to, explanations or chat.")
     net += ("\n  [LOOK] takes a picture of their screen. Only when you must see it to help (an error, \"what do I "
             "click?\", \"what is this?\"). Not for general questions. Seeing the screen takes a while, so first tell "
             "them in one short sentence that you're looking and it takes a moment, then write [LOOK] on the next line.")
@@ -316,8 +316,9 @@ class LLM:
              cancelled: Callable[[], bool], found: Optional[str] = None) -> Iterator[str]:
         """found: web search results for this question (goes after the question, so the cached prefix holds)."""
         if web and not found:  # small models forget the rule from the top of the prompt
-            user_text += ("\n(If answering needs facts that change over time, like news, people in a job, prices, "
-                          "sports, weather or hours, reply ONLY with [SEARCH: your search words]. Otherwise just answer.)")
+            user_text += ("\n(Only if you truly can't answer without today's facts, like news, weather, prices, scores or "
+                          "who holds a job now, reply ONLY with [SEARCH: your search words]. Computer help, how-to, "
+                          "explanations and chat: just answer, never search.)")
         if found:
             user_text += (f"\n\n{found}\n\n(Answer my question above from these search results, in plain words. "
                           f"Say which website it came from. Don't search again. If the results don't answer it, say so.)")

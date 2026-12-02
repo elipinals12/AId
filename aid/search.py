@@ -24,11 +24,9 @@ TIMEOUT = 6
 
 # questions that can't be answered from memory: search before answering, no need to wait for the AI to ask
 CURRENT = re.compile(
-    r"\b(today|tonight|tomorrow|yesterday|this (week|weekend|month|year)|right now|currently|latest|newest|"
-    r"recent(ly)?|news|headlines?|weather|forecast|temperature|prices?|stock market|bitcoin|exchange rate|"
-    r"score|who won|election|open now|opening hours|near me|release date|20[2-3]\d|how much (is|are|does|do) .{0,40}cost|"
-    r"is it (open|closed|raining|snowing)|"
-    r"hoy|mañana|ahora mismo|noticias|clima|precio|aujourd'hui|demain|actualités|météo|prix)\b",
+    r"\b(news|headlines?|weather|forecast|stock market|bitcoin|exchange rate|who won|election results?|"
+    r"opening hours|is it (open|closed|raining|snowing)|"
+    r"noticias|clima|pronóstico|actualités|météo|prévisions)\b",
     re.I)
 # the AI said it needs the internet instead of using [SEARCH]: do it for it
 OFFERED = re.compile(r"search (the |for it on the )?(internet|web|online)|look (it|this) up online|"

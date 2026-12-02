@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from typing import Callable
 
 from . import i18n
@@ -210,6 +211,9 @@ class _OSVoice:
                 subprocess.run(["spd-say", "-C"], timeout=5)
 
 
+ECHO_TAIL = 1.0  # seconds the mic stays deaf after AId stops talking
+
+
 class TTS:
     def __init__(self, status: Callable):
         self.status = status
@@ -220,9 +224,11 @@ class TTS:
         self.lang = "en"
         self.text_q: queue.Queue = queue.Queue()
         self.talking = False  # an answer is being spoken (hands-free waits for it, so the mic can't hear it)
+        self.ended = 0.0      # when the voice last went quiet
 
     def speaking(self) -> bool:
-        return self.talking
+        """Talking, or just finished (speakers and the room echo for a moment)."""
+        return self.talking or time.monotonic() - self.ended < ECHO_TAIL
 
     # ----- engine -----
     def warm(self, done: Callable[[], None] = lambda: None) -> None:
@@ -290,6 +296,7 @@ class TTS:
                     pass
             if alive():
                 self.talking = False
+                self.ended = time.monotonic()
         threading.Thread(target=synth_loop, daemon=True).start()
         threading.Thread(target=play_loop, daemon=True).start()
 
@@ -323,6 +330,8 @@ class TTS:
 
     def stop(self) -> None:
         self.gen += 1
+        if self.talking:
+            self.ended = time.monotonic()
         self.talking = False
         self.text_q.put(None)
         for e in list(self.engines.values()):

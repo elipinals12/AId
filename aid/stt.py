@@ -32,8 +32,8 @@ def _real(piece: str) -> bool:
 
 
 class STT:
-    def __init__(self, hw: Hardware, status: Callable):
-        self.hw, self.status = hw, status
+    def __init__(self, hw: Hardware, status: Callable, deaf: Callable[[], bool] = lambda: False):
+        self.hw, self.status, self.deaf = hw, status, deaf  # deaf(): AId is speaking, ignore the mic
         self.model = None
         self.stream = None
         self.load_lock = threading.Lock()
@@ -85,6 +85,9 @@ class STT:
         self.stream.start()
 
     def _on_audio(self, data, *_):
+        if self.deaf():  # its own voice from the speakers: drop it
+            self.chunk, self.voiced, self.quiet = [], False, 0
+            return
         block = data[:, 0].copy()
         self.chunk.append(block)
         level = float(np.sqrt(np.mean(block ** 2)))
