@@ -144,6 +144,7 @@ class App:
             except Exception:
                 pass
         self.last_active = time.monotonic()
+        self.heard_at = 0.0             # when the last spoken words showed up in the box
         self.chat_list = None          # the "Chats" panel, when open
         self.acting = False            # pressing keys / typing right now (mic stays shut)
         self.pending_yes = None        # consent card waiting for a spoken/typed "yes" or "no"
@@ -553,7 +554,7 @@ class App:
 
     def _updates(self):
         """Check GitHub now and then; download quietly; restart into the new version when nobody's using AId."""
-        time.sleep(60)
+        time.sleep(15)
         while True:
             try:
                 update.check()
@@ -593,8 +594,10 @@ class App:
                     llm = LLM(self.hw, choice, self.set_status)
                     llm.load()
                     self.llm = llm
-                    pass  # status shown once the lock is released (below)
-                    llm.prewarm(self.history, "")  # system prompt + chat so far, ready before typing
+                    llm.prewarm([], "")  # system prompt: from the disk cache, read only if it changed
+                    llm.save_cache()
+                    if self.history:
+                        llm.prewarm(self.history, "")  # + chat so far, ready before typing
                     self.stt.warm()
                 except Exception as e:
                     self.load_failed = True
@@ -664,7 +667,10 @@ class App:
                 llm = LLM(self.hw, self.cfg["model"], self.set_status)
                 llm.load()
                 self.llm = llm
-                llm.prewarm(self.history, "")
+                llm.prewarm([], "")
+                llm.save_cache()
+                if self.history:
+                    llm.prewarm(self.history, "")
             except Exception as e:
                 self.set_status(t("Couldn't switch models ({e})", e=e))
                 return
@@ -728,8 +734,17 @@ class App:
         self.chip.pack_forget()
 
     def on_stop(self):
+        """Stop everything in flight: the answer (llama.cpp aborts mid-read), looking, searching, voice, mic."""
         self.cancel = True
         self.tts.stop()
+        if self.pending_yes:  # a "may I?" card waiting: that's a no
+            self.pending_yes(False)
+        if self.recording:
+            self._stop_listening()
+        if self.lock.locked() and self.llm:
+            if self.ai_label and self.ai_label.cget("text") in ("...", t("Searching the web...")):
+                self.stream_to_ai(t("(stopped)"))
+            self.set_status(t("Stopped."))
 
     def ask(self, text: str):
         if self.pending_yes:
@@ -757,6 +772,8 @@ class App:
 
     def _search(self, query: str):
         """Search in the background while the user watches the sources go by. -> (text for the AI, sites)"""
+        if self.cancel:
+            return None, []
         self.set_status(t("Searching the web: {q}", q=query), BUSY)
         head = t("Searching the web...")
         self.ui(lambda: self.stream_to_ai(head))
@@ -765,7 +782,8 @@ class App:
         def seen(src):
             if src.site not in sites:
                 sites.append(src.site)
-            self.set_status(t("Reading {site}...", site=src.site), BUSY)
+            if not self.cancel:
+                self.set_status(t("Reading {site}...", site=src.site), BUSY)
             self.ui(lambda txt=head + "\n" + "\n".join("  • " + x for x in sites[-6:]): self.stream_to_ai(txt))
         try:
             found = search.gather(query, seen, lambda: self.cancel)
@@ -778,7 +796,7 @@ class App:
 
     def _look(self):
         """Screenshot for the AI's [LOOK]: hide, grab, come back. From a background thread."""
-        if not self._may_look():
+        if not self._may_look() or self.cancel:
             return None
         done, box = threading.Event(), {}
 
@@ -786,7 +804,8 @@ class App:
             try:
                 from .screen import capture
 
-                box["shot"] = capture()
+                if not self.cancel:
+                    box["shot"] = capture()
             except Exception as e:
                 self.set_status(t("Couldn't take the screenshot: {e}", e=e))
             finally:
@@ -802,7 +821,8 @@ class App:
 
     def _answer(self, text: str, uri, shot, rec):
         try:
-            self.set_status(t("Looking at your screen...") if uri else t("Thinking..."), BUSY)
+            status = lambda *a: self.cancel or self.set_status(*a)  # after Stop: say nothing more
+            status(t("Looking at your screen... this takes a moment") if uri else t("Thinking..."), BUSY)
             L = i18n.cur()
             pivot = not i18n.native()  # weak language for the AI: it works in English, we translate
             to_en = lambda s: self.tr(s, L.nllb, "eng_Latn")
@@ -811,25 +831,27 @@ class App:
             speak = self.cfg["speak"]
             web = self.cfg["web"]
             found, sites = None, []
-            if web and search.wants(asked_en):  # clearly about something current: don't wait for the AI to ask
+            if web and search.wants(asked_en) and not self.cancel:  # clearly about something current: don't wait
                 found, sites = self._search(asked_en)
             looked = bool(uri)
-            if not looked and control.ABOUT_SCREEN.search(text + " " + asked_en):  # needs to see it: look first
+            if not looked and not self.cancel and control.ABOUT_SCREEN.search(text + " " + asked_en):  # look first
+                status(t("Looking at your screen... this takes a moment"), BUSY)
                 got = self._look()
                 looked = True
                 if got:
                     shot, uri = got[0], got[1]
-                    self.set_status(t("Looking at your screen..."), BUSY)
-            for _round in range(3):  # answer, or use a tool (search / look) and answer again
+            for _round in range(3):
+                if self.cancel:
+                    break  # answer, or use a tool (search / look) and answer again
                 if speak:
                     self.tts.begin()  # voice starts on the first finished sentence
                 reply, spoken, done_en, done_out, tool = "", 0, 0, "", None
                 for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel, found):
                     if not reply:
-                        self.set_status(t("Answering..."), BUSY)
+                        status(t("Answering..."), BUSY)
                     reply += tok
                     if (m := control.TAG.search(reply)) and m.group(1) in ("SEARCH", "LOOK") \
-                            and len(control.visible(reply[:m.start()])) < 60:  # a tool, not a tag after a full answer
+                            and len(control.visible(reply[:m.start()])) < 90:  # a tool, not a tag after a full answer
                         if m.group(1) == "SEARCH" and web and found is None:
                             q = (m.group(2) or "").strip()
                             tool = ("search", asked_en if not q or "search words" in q.lower() else q)
@@ -857,12 +879,15 @@ class App:
                         tool = ("look", None)
                 if tool is None or self.cancel:
                     break
-                self.tts.stop()  # drop anything said before the tool; answer again with what it got
+                if tool[0] == "look" and speak:
+                    self.tts.end()  # let it finish "I'm looking, this takes a moment"
+                else:
+                    self.tts.stop()  # drop anything said before the tool; answer again with what it got
                 if tool[0] == "search":
                     found, sites = self._search(tool[1])
                 else:
                     looked = True
-                    self.set_status(t("Looking at your screen..."), BUSY)
+                    status(t("Looking at your screen... this takes a moment"), BUSY)
                     got = self._look()
                     if got:
                         shot, uri = got[0], got[1]
@@ -891,7 +916,8 @@ class App:
                 rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) in ("SEARCH", "LOOK") else m.group(0), reply))
                 rec.save()
         except Exception as e:
-            self.set_status(t("Something went wrong: {e}", e=e))
+            if not self.cancel:
+                self.set_status(t("Something went wrong: {e}", e=e))
         finally:
             self.last_active = time.monotonic()
             self.lock.release()
@@ -961,14 +987,15 @@ class App:
         """After they stop talking: gentle countdown, then send on its own."""
         if not self.recording:
             return
-        quiet = self.stt.silent_for()
-        if quiet >= SILENCE_SEND:
+        words = self.entry.get("1.0", "end").strip()
+        # quiet since they last spoke AND since their last words appeared (those lag a little behind)
+        quiet = min(self.stt.silent_for(), time.monotonic() - self.heard_at)
+        if words and quiet >= SILENCE_SEND:
             self.on_talk()
             return
-        if quiet >= 1.0:
+        if words and quiet >= 1.0:  # nothing understood yet: no countdown, just keep listening
             left = math.ceil(SILENCE_SEND - quiet)
             self.talk_btn.configure(text=t("Done talking ({n})", n=left))
-            self.set_status(t("Sending in {n}... keep talking to add more", n=left), (quiet - 1) / (SILENCE_SEND - 1))
         elif self.stt.last_voice is None and not self.entry.get("1.0", "end").strip():
             if self.talk_btn.cget("text") != t("Stop listening"):
                 self.talk_btn.configure(text=t("Stop listening"))
@@ -981,6 +1008,7 @@ class App:
     def _heard(self, text: str):
         """Words arrive while still talking: show them and let the AI read along."""
         if self.recording:
+            self.heard_at = time.monotonic()
             self.entry.delete("1.0", "end")
             self.entry.insert("1.0", text)
             self._prewarm(text)
@@ -991,9 +1019,10 @@ class App:
         except Exception as e:
             self.set_status(t("Speech problem: {e}", e=e))
             return
-        if text:
+        if re.search(r"\w", text or ""):
             self.ui(lambda: (self.entry.delete("1.0", "end"), self.ask(text)))
-        else:
+        else:  # nothing said: never send an empty question to the AI
+            self.ui(lambda: self.entry.delete("1.0", "end"))
             self.set_status(t("I didn't hear anything. Try again a bit louder."))
             self.ui(self._auto_listen)
 
@@ -1060,7 +1089,7 @@ class App:
             box["yes"] = yes
             if yes:
                 self.cfg.set("allow_look", True)
-            msg.configure(text=t("Looking at your screen...") if yes else t("Okay, I won't look."))
+            msg.configure(text=t("Looking at your screen... this takes a moment") if yes else t("Okay, I won't look."))
             ev.set()
 
         def show():
@@ -1406,6 +1435,8 @@ class App:
                 adv.pack(fill="x", padx=16, pady=(0, 8), after=adv_btn)
                 adv_btn.configure(text=t("Advanced") + "  ▾")
             fit()
+            if adv.winfo_ismapped():  # scroll it into view
+                win.after(50, lambda: body._parent_canvas.yview_moveto(1.0))
         adv_btn.configure(command=toggle)
 
         ctk.CTkLabel(adv, text=t("AI model"), font=self.f_small, text_color=MUTED).pack(padx=12, pady=(12, 0), anchor="w")
@@ -1415,22 +1446,31 @@ class App:
             note = "" if fit(self.hw, m) is not None else t(", may be too big")
             labels[m.key] = f"{t(m.label)}: {m.need_gb:.0f} GB{note}"
 
-        def set_model(label):
-            key = next(k for k, v in labels.items() if v == label)
-            if key != self.cfg["model"]:
-                self.cfg.set("model", key)
+        # every choice visible as its own button (a drop-down list could open behind the always-on-top window)
+        choice = ctk.StringVar(value=self.cfg["model"] if self.cfg["model"] in labels else "auto")
+
+        def set_model():
+            if choice.get() != self.cfg["model"]:
+                self.cfg.set("model", choice.get())
                 self.reload_model()
-                info.configure(text=self._info_text())
-        menu = ctk.CTkOptionMenu(adv, values=list(labels.values()), command=set_model, font=self.f_small,
-                                 dropdown_font=self.f_small, fg_color=FIELD, button_color=GREY,
-                                 button_hover_color=GREY_HI, text_color=TEXT, dynamic_resizing=False)
-        menu.set(labels.get(self.cfg["model"], labels["auto"]))
-        menu.pack(fill="x", padx=12, pady=(2, 6))
+                refresh()
+        for key, label in labels.items():
+            ctk.CTkRadioButton(adv, text=label, value=key, variable=choice, command=set_model, font=self.f_small,
+                               text_color=TEXT, fg_color=PURPLE, hover_color=PURPLE_HI
+                               ).pack(fill="x", padx=12, pady=(6, 0), anchor="w")
 
         info = ctk.CTkLabel(adv, text=self._info_text(), font=self.f_small, text_color=MUTED,
                             justify="left", anchor="w")
-        info.pack(fill="x", padx=12, pady=(2, 12))
+        info.pack(fill="x", padx=12, pady=(10, 12))
         adv.bind("<Configure>", lambda e: info._label.configure(wraplength=max(100, e.width - int(30 * self.scale))))
+
+        def refresh():  # "Now using" follows loading / switching while Settings is open
+            if not win.winfo_exists():
+                return
+            if info.cget("text") != (txt := self._info_text()):
+                info.configure(text=txt)
+            win.after(1000, refresh)
+        refresh()
 
         close = self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44)
         close.pack(side="bottom", fill="x", padx=16, pady=(8, 16), before=body)  # always visible
@@ -1444,11 +1484,19 @@ class App:
         fit()
 
     def _info_text(self) -> str:
-        cur = self.llm.model.name if self.llm and self.llm.model else t("loading...")
-        where = ("GPU" if self.llm.ngl else "CPU") if self.llm else ""
-        return (t("This computer: {hw}", hw=self.hw.describe()) + "\n"
-                + t("Kept free for other apps: {gb} GB", gb=f"{self.hw.headroom_gb:.0f}") + "\n"
-                + t("Now using: {model}", model=f"{cur} {where}".rstrip()))
+        llm = self.llm
+        cur = llm.model.name if llm and llm.model else t("loading...")
+        where = ("GPU" if llm.ngl else "CPU") if llm and llm.model else ""
+        out = (t("This computer: {hw}", hw=self.hw.describe()) + "\n"
+               + t("Kept free for other apps: {gb} GB", gb=f"{self.hw.headroom_gb:.0f}") + "\n"
+               + t("Now using: {model}", model=f"{cur} {where}".rstrip()))
+        try:
+            want = llm.target() if llm and llm.model else None
+        except Exception:
+            want = None
+        if want and want != llm.model:  # picked one that isn't downloaded yet
+            out += "\n" + t("Switching to {model} once it has downloaded", model=want.name)
+        return out
 
 
 def run():

@@ -6,6 +6,7 @@ Speed: model preloaded, greedy decoding, no timestamps. Language comes from the 
 from a 1-second chunk often picks the wrong one.
 """
 import queue
+import re
 import threading
 import time
 from typing import Callable, Optional
@@ -20,6 +21,14 @@ RATE = 16000
 BLOCK = 480                # 30 ms mic blocks
 PAUSE_BLOCKS = 17          # ~0.5 s of quiet ends a chunk
 MIN_CHUNK_S, MAX_CHUNK_S = 1.0, 12.0
+
+
+# what Whisper "hears" in silence or noise
+_GHOSTS = re.compile(r"^(thanks for watching|thank you for watching|subtitles by.*|you|\.+|\W*)$", re.I)
+
+
+def _real(piece: str) -> bool:
+    return bool(re.search(r"\w", piece)) and not _GHOSTS.match(piece.strip(" .!?,"))
 
 
 class STT:
@@ -100,7 +109,7 @@ class STT:
                 piece = self._transcribe(audio)
             except Exception:
                 piece = ""
-            if piece:
+            if _real(piece):
                 self.text = (self.text + " " + piece).strip()
                 self.on_text(self.text)
 

@@ -5,7 +5,9 @@ Text turns use our own ChatML prompt -> llama.cpp reuses its cache for the match
 the vision handler, which has to re-read everything once.
 """
 import datetime
+import ctypes
 import gc
+import hashlib
 import platform
 import threading
 from typing import Callable, Iterator, Optional
@@ -15,6 +17,7 @@ from .download import fetch
 from .i18n import t
 from .hardware import Hardware
 from .models import Model, downloaded, plan
+from .paths import models_dir
 
 OS_NAME = {"Windows": "Windows", "Darwin": "macOS", "Linux": "Linux"}.get(platform.system(), platform.system())
 
@@ -73,10 +76,10 @@ SEARCH_EXAMPLE = {  # only when web search is on
     "es": "\nUser: ¿va a llover mañana?\nAId: [SEARCH: pronóstico lluvia mañana]\nUser: ¿quién es el presidente de Francia ahora?\nAId: [SEARCH: presidente actual de Francia]",
     "fr": "\nUser: est-ce qu'il va pleuvoir demain ?\nAId: [SEARCH: prévisions pluie demain]\nUser: qui est le président de la France maintenant ?\nAId: [SEARCH: président actuel de la France]",
 }
-LOOK_EXAMPLE = {
-    "en": "\nUser: what does this error mean?\nAId: [LOOK]",
-    "es": "\nUser: ¿qué significa este error?\nAId: [LOOK]",
-    "fr": "\nUser: que veut dire cette erreur ?\nAId: [LOOK]",
+LOOK_EXAMPLE = {  # looking is slow: always say so first
+    "en": "\nUser: what does this error mean?\nAId: Let me look at your screen. This takes a moment.\n[LOOK]",
+    "es": "\nUser: ¿qué significa este error?\nAId: Voy a mirar tu pantalla. Tarda un momento.\n[LOOK]",
+    "fr": "\nUser: que veut dire cette erreur ?\nAId: Je regarde votre écran. Cela prend un moment.\n[LOOK]",
 }
 TERMINAL = {  # how to open a terminal with keys only, per OS (tags before typing the command)
     "Windows": "[KEYS: win+r]\n[TYPE: cmd]\n[KEYS: enter]\n",
@@ -89,14 +92,14 @@ HINT = {"es": "\n(Responde en español.)", "fr": "\n(Réponds en français.)"}  
 def system_prompt() -> str:
     code, lang, yes = i18n.lang(), i18n.english_name(), i18n.t("Yes, do it")
     ex = code if code in EXAMPLES else "en"
-    today = datetime.date.today().strftime("%A %d %B %Y")
-    net = ("- Tools. Each is slow, so use one ONLY when you can't answer well without it. Write the tag alone, "
-           "nothing else, and wait for the result:")
+    net = ("- Tools. Each is slow, so use one ONLY when you can't answer well without it. Write the tag on its "
+           "own line and wait for the result:")
     if web:
         net += ("\n  [SEARCH: your search words] searches the internet. For facts that change: news, weather, prices, "
                 "scores, opening hours, who holds a job now, newest versions. Not for computer help you already know.")
     net += ("\n  [LOOK] takes a picture of their screen. Only when you must see it to help (an error, \"what do I "
-            "click?\", \"what is this?\"). Not for general questions.")
+            "click?\", \"what is this?\"). Not for general questions. Seeing the screen takes a while, so first tell "
+            "them in one short sentence that you're looking and it takes a moment, then write [LOOK] on the next line.")
     if not web:
         net += "\n- You cannot use the internet, so you don't know news, weather or prices."
     if i18n.native():
@@ -110,7 +113,6 @@ def system_prompt() -> str:
 
 About you:
 - You are a window at the side of their screen, running privately on this computer.
-- Today is {today}.
 {net}
 - The user types or speaks to you. Speech is turned into text, so small word mistakes are possible. If asked "can you hear me?", say yes.
 - Your replies are shown and read aloud.
@@ -133,7 +135,9 @@ Rules:
 - Say what you are doing ("Opening..."), never that it's already done.
 - Don't suggest the terminal, commands or code on your own; if they ask for it, do it. Never ask for passwords or bank details.
 - If unsure, say so and ask one simple question.
-"""
+
+Today is {datetime.date.today().strftime("%A %d %B %Y")}.
+"""  # date last: it changes daily, and everything before it stays in the saved prompt cache
 
 
 N_CTX = 8192
@@ -157,6 +161,7 @@ class LLM:
         self.model: Optional[Model] = None
         self.ngl = 0
         self.mutex = threading.Lock()  # one llama.cpp call at a time (chat vs prewarm)
+        self.cancelled: Optional[Callable[[], bool]] = None  # set during chat(): Stop aborts mid-computation
 
     def target(self) -> Model:
         """The model we'd ideally run (auto pick or the user's choice)."""
@@ -189,6 +194,8 @@ class LLM:
                     verbose=False,
                 )
                 self.model, self.ngl = model, ngl
+                self._abort_hook()
+                self._load_cache()
                 return
             except Exception as e:  # out of memory, no disk, bad download: step down
                 last_err = e
@@ -196,6 +203,69 @@ class LLM:
                 gc.collect()
                 self.status(t("{name} didn't work, trying smaller...", name=model.name), "busy")
         raise RuntimeError(f"No model could be loaded: {last_err}")
+
+    def _abort_hook(self) -> None:
+        """Let Stop interrupt llama.cpp in the middle of reading a long prompt or a screenshot."""
+        import llama_cpp
+
+        def abort(_data):
+            try:
+                return bool(self.cancelled and self.cancelled())
+            except Exception:
+                return False
+        self._abort_cb = llama_cpp.ggml_abort_callback(abort)  # keep a reference: C holds the pointer
+        try:
+            llama_cpp.llama_set_abort_callback(self.llm._ctx.ctx, self._abort_cb, None)
+        except Exception:
+            pass
+
+    # ----- the system prompt, read once and kept on disk: a later start skips ~10-30 s of reading -----
+    def _cache_path(self):
+        import llama_cpp
+
+        key = f"{self.model.file}|{self.ngl}|{N_CTX}|{llama_cpp.__version__}"
+        return models_dir() / "prompt-cache" / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".bin")
+
+    def _load_cache(self) -> None:
+        import llama_cpp
+
+        path = self._cache_path()
+        if not path.exists():
+            return
+        try:
+            toks = (llama_cpp.llama_token * N_CTX)()
+            n = ctypes.c_size_t(0)
+            if not llama_cpp.llama_state_load_file(self.llm._ctx.ctx, str(path).encode(), toks, N_CTX, ctypes.byref(n)):
+                raise RuntimeError("bad cache")
+            self.llm.input_ids[: n.value] = toks[: n.value]
+            self._cached = list(toks[: n.value])
+            self.llm.n_tokens = n.value  # next prompt with the same start only reads what's new
+        except Exception:
+            self.llm.reset()
+            self.llm._ctx.kv_cache_clear()
+            path.unlink(missing_ok=True)
+
+    def save_cache(self) -> None:
+        """Keep the read system prompt on disk (call right after prewarm([], ""))."""
+        import llama_cpp
+
+        if not self.llm or not self.mutex.acquire(blocking=False):
+            return
+        try:
+            n = self.llm.n_tokens
+            if n <= 0 or self.llm.input_ids[:n].tolist() == getattr(self, "_cached", None):
+                return  # unchanged
+            path = self._cache_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            toks = (llama_cpp.llama_token * n)(*self.llm.input_ids[:n].tolist())
+            if llama_cpp.llama_state_save_file(self.llm._ctx.ctx, str(tmp).encode(), toks, n):
+                tmp.replace(path)
+                self._cached = list(toks)
+        except Exception:
+            pass
+        finally:
+            self.mutex.release()
 
     def unload(self) -> None:
         self.llm = None
@@ -253,22 +323,32 @@ class LLM:
                           f"Say which website it came from. Don't search again. If the results don't answer it, say so.)")
         extra = len(self._tok(user_text)) + 50 if found else 0  # search results are big: make room
         with self.mutex:
-            if image_uri:  # vision handler path
-                messages = [{"role": "system", "content": system_prompt()}, *self._fit_history(history, True, extra),
-                            {"role": "user", "content": [
-                                {"type": "image_url", "image_url": {"url": image_uri}},
-                                {"type": "text", "text": user_text + lang_hint()}]}]
-                stream = self.llm.create_chat_completion(messages=messages, stream=True, temperature=0.3,
-                                                         max_tokens=REPLY_RESERVE, stop=STOP)
-                pick = lambda c: c["choices"][0]["delta"].get("content")
-            else:  # plain text: cached prefix, fast
-                prompt = self._prompt(history, extra) + f"<|im_start|>user\n{user_text}{lang_hint()}<|im_end|>\n<|im_start|>assistant\n"
-                stream = self.llm.create_completion(prompt, stream=True, temperature=0.3,
-                                                    max_tokens=REPLY_RESERVE, stop=["<|im_end|>", "<|im_start|>", *STOP])
-                pick = lambda c: c["choices"][0].get("text")
-            for chunk in stream:
-                if cancelled():
-                    break
-                tok = pick(chunk)
-                if tok:
-                    yield tok
+            self.cancelled = cancelled
+            try:
+                yield from self._chat(history, user_text, image_uri, cancelled, extra)
+            except Exception:
+                if not cancelled():
+                    raise  # Stop aborts llama.cpp mid-read with an error: that one is expected
+            finally:
+                self.cancelled = None
+
+    def _chat(self, history, user_text, image_uri, cancelled, extra):
+        if image_uri:  # vision handler path
+            messages = [{"role": "system", "content": system_prompt()}, *self._fit_history(history, True, extra),
+                        {"role": "user", "content": [
+                            {"type": "image_url", "image_url": {"url": image_uri}},
+                            {"type": "text", "text": user_text + lang_hint()}]}]
+            stream = self.llm.create_chat_completion(messages=messages, stream=True, temperature=0.3,
+                                                     max_tokens=REPLY_RESERVE, stop=STOP)
+            pick = lambda c: c["choices"][0]["delta"].get("content")
+        else:  # plain text: cached prefix, fast
+            prompt = self._prompt(history, extra) + f"<|im_start|>user\n{user_text}{lang_hint()}<|im_end|>\n<|im_start|>assistant\n"
+            stream = self.llm.create_completion(prompt, stream=True, temperature=0.3,
+                                                max_tokens=REPLY_RESERVE, stop=["<|im_end|>", "<|im_start|>", *STOP])
+            pick = lambda c: c["choices"][0].get("text")
+        for chunk in stream:
+            if cancelled():
+                break
+            tok = pick(chunk)
+            if tok:
+                yield tok
