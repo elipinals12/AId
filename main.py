@@ -33,6 +33,9 @@ def smoke_imports():
 
 
 def main():
+    if os.environ.get("AID_SELFTEST"):  # CI / support: run every part for real, then quit
+        from aid import selftest
+        os._exit(selftest.run())
     if not install.single_instance():
         try:  # already running: ask it to come to the front, then quit
             socket.create_connection(("127.0.0.1", install.LOCK_PORT), timeout=2).close()

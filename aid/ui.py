@@ -91,6 +91,14 @@ def _patch_buttons():
 _patch_buttons()
 
 
+def countdown(words: str, quiet: float):
+    """Seconds left before a spoken question sends itself; None = no countdown.
+    Only once real words have been understood: silence or noise never counts down or sends."""
+    if not re.search(r"\w", words or "") or quiet < 1.0:
+        return None
+    return max(0, math.ceil(SILENCE_SEND - quiet))
+
+
 def clamp(v, lo, hi):
     return int(max(lo, min(hi, v)))
 
@@ -1042,11 +1050,11 @@ class App:
         words = self.entry.get("1.0", "end").strip()
         # quiet since they last spoke AND since their last words appeared (those lag a little behind)
         quiet = min(self.stt.silent_for(), time.monotonic() - self.heard_at)
-        if words and quiet >= SILENCE_SEND:
+        left = countdown(words, quiet)
+        if left == 0:
             self.on_talk()
             return
-        if words and quiet >= 1.0:  # nothing understood yet: no countdown, just keep listening
-            left = math.ceil(SILENCE_SEND - quiet)
+        if left:
             self.talk_btn.configure(text=t("Done talking ({n})", n=left))
         elif self.stt.last_voice is None and not self.entry.get("1.0", "end").strip():
             if self.talk_btn.cget("text") != t("Stop listening"):

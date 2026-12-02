@@ -63,6 +63,20 @@ jobs:
         run: |
           $p = Start-Process dist/AId.exe -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA/AId/crash.log"; exit 1 }
+      - name: Self-test every part (mac)
+        if: runner.os == 'macOS'
+        env: {AID_SELFTEST: "1", AID_NO_INSTALL: "1", AID_NO_UPDATE: "1"}
+        run: |
+          code=0; dist/AId.app/Contents/MacOS/AId > /dev/null 2>&1 || code=$?
+          cat ~/Library/Application\ Support/AId/selftest.log || cat ~/Library/Application\ Support/AId/crash.log; exit $code
+      - name: Self-test every part (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env: {AID_SELFTEST: "1", AID_NO_INSTALL: "1", AID_NO_UPDATE: "1"}
+        run: |
+          $p = Start-Process dist/AId.exe -Wait -PassThru
+          Get-Content "$env:LOCALAPPDATA/AId/selftest.log" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA/AId/crash.log" -ErrorAction SilentlyContinue; exit 1 }
       - name: Zip mac app
         if: runner.os == 'macOS'
         run: cd dist && ditto -c -k --keepParent AId.app "$(basename ${{ matrix.file }})"
@@ -109,6 +123,11 @@ jobs:
         run: |
           apt-get install -y xvfb xauth >/dev/null || apt-get -o Acquire::Check-Valid-Until=false install -y xvfb xauth
           xvfb-run -a dist/AId || { cat ~/.config/AId/crash.log; exit 1; }
+      - name: Self-test every part
+        env: {AID_SELFTEST: "1", AID_NO_INSTALL: "1", AID_NO_UPDATE: "1"}
+        run: |
+          code=0; xvfb-run -a dist/AId > /dev/null 2>&1 || code=$?
+          cat ~/.config/AId/selftest.log || cat ~/.config/AId/crash.log; exit $code
       - name: Package
         run: cd dist && tar czf AId-linux.tar.gz AId
       - uses: actions/upload-artifact@v4
