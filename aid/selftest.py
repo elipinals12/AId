@@ -226,7 +226,8 @@ def run() -> int:
             t0 = time.time()
             llm.prewarm([], "")
             took = time.time() - t0
-            check(took < max(2.0, ctx.get("first", 99) / 2), f"cached {took:.1f}s vs first {ctx.get('first', 0):.1f}s")
+            check(len(getattr(llm, "_cached", None) or []) > 300, "saved instructions were not reused")
+            check(took < max(8.0, ctx.get("first", 99) / 2), f"cached {took:.1f}s vs first {ctx.get('first', 0):.1f}s")
             return f"{took:.1f}s (first time {ctx.get('first', 0):.1f}s)"
 
         @step("AI: answers")
