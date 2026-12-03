@@ -77,6 +77,6 @@ if system == "Darwin":
             continue
         if (pil_libs / f.name).exists():
             shutil.copy2(pil_libs / f.name, f)
-        elif _re.match(r"lib(X11[\w.-]*|xcb|xcb-[\w.-]+)\.dylib$", f.name):
+        elif _re.match(r"lib(X11[\w.-]*|Xau[\w.]*|Xdmcp[\w.]*|xcb|xcb-[\w.-]+)\.dylib$", f.name):
             f.unlink()
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", "dist/AId.app"], check=True)  # ad-hoc re-sign
