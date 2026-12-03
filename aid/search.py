@@ -201,9 +201,10 @@ def _best(text: str, query: str, limit: int) -> str:
     return "\n".join(paras[i] for i in sorted(keep))
 
 
-def weather(query: str) -> Source:
-    """Weather sites need JavaScript, so ask wttr.in (no key; no place given = guessed from the internet address)."""
-    place = " ".join(FILLER.sub(" ", query).split())
+def weather(query: str, place: Optional[str] = None) -> Source:
+    """Weather sites need JavaScript, so ask wttr.in (no key; no place given = guessed from the internet address).
+    place: the town the AI worked out from the chat; else whatever is left of the question."""
+    place = place or " ".join(FILLER.sub(" ", query).split())
     url = "https://wttr.in/" + urllib.parse.quote(place)
     with urllib.request.urlopen(urllib.request.Request(url + "?format=j1", headers={"User-Agent": "curl/8"}),
                                 timeout=TIMEOUT) as r:
@@ -226,12 +227,13 @@ def weather(query: str) -> Source:
 
 
 def gather(query: str, on_source: Callable[[Source], None] = lambda s: None,
-           cancelled: Callable[[], bool] = lambda: False) -> list[Source]:
-    """Search, then read the top pages in parallel. on_source is called as each one comes in."""
+           cancelled: Callable[[], bool] = lambda: False, place: Optional[str] = None) -> list[Source]:
+    """Search, then read the top pages in parallel. on_source is called as each one comes in.
+    place: a town for the weather (worked out from the chat by the AI)."""
     found = []
-    if WEATHER.search(query):
+    if place or WEATHER.search(query):
         try:
-            found.append(weather(query))
+            found.append(weather(query, place))
             on_source(found[0])
         except Exception:
             pass

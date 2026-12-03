@@ -64,7 +64,7 @@ A free AI helper for people who find computers hard. It sits on one side of the 
 
 | Tag the AI writes | Does |
 |---|---|
-| `[SEARCH: words]` | Only for facts that change (news, weather, prices, scores, who holds a job now; never for computer help). Searches the web (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages and answers from them, citing [1], [2]; clickable source links appear under the answer. |
+| `[SEARCH: words]` | Only for facts that change (news, weather, prices, scores, who holds a job now; never for computer help). A quick extra AI step first works out the best search words from the whole chat (e.g. "weather tomorrow?" → the town you mentioned earlier). Searches the web (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages and answers from them, citing [1], [2]; clickable source links appear under the answer. |
 | `[LOOK]` | Says "this takes a moment", takes a screenshot and answers again with it, like pressing **Show my screen** itself (also automatic for "what's this error on my screen?"). The screenshot shows small in the chat; click to enlarge. |
 | `[KEYS: ctrl+c]` / `[TYPE: text]` | Presses keys / types, several in a row, in the window you used last. E.g. *"open the terminal and run abc123"* → opens it, types, presses Enter. Only when you ask; never for greetings or small talk. What it pressed/typed stays in the chat. |
 

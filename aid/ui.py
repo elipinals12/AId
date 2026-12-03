@@ -940,11 +940,19 @@ class App:
         notes.append((text, path))
         self.ui(lambda: self.ai_label and self.note(text, path, before=self.ai_label.master))
 
-    def _search(self, query: str):
+    def _search(self, query: str, rec=None, asked: str = ""):
         """Search in the background while the user watches the sources go by. -> (text for the AI, [(n, site, url)])"""
         if self.cancel:
             return None, []
-        self.set_status(t("Searching the web: {q}", q=query), BUSY)
+        place = None
+        if rec is not None and self.llm:  # let the AI work out the best search words from the whole chat
+            self.set_status(t("Working out what to search..."), BUSY)
+            query, place = self.llm.search_words(rec.history, asked or query, query if query != asked else "")
+            if place and not search.WEATHER.search(query + " " + (asked or "")):
+                place = None  # a town only matters for the weather
+            if self.cancel:
+                return None, []
+        self.set_status(t("Searching the web: {q}", q=query + (f" ({place})" if place else "")), BUSY)
         head = t("Searching the web...")
         self.ui(lambda: self.stream_to_ai(head))
         sites: list = []
@@ -961,7 +969,7 @@ class App:
 
         def run():
             try:
-                box["found"] = search.gather(query, seen, lambda: self.cancel)
+                box["found"] = search.gather(query, seen, lambda: self.cancel, place)
             except Exception:
                 pass
         th = threading.Thread(target=run, daemon=True)
@@ -1018,7 +1026,7 @@ class App:
             web = self.cfg["web"]
             found, sites = None, []
             if web and search.wants(asked_en) and not self.cancel:  # clearly about something current: don't wait
-                found, sites = self._search(asked_en)
+                found, sites = self._search(asked_en, rec, asked_en)
             looked = bool(uri)
             if not looked and not self.cancel and control.ABOUT_SCREEN.search(text + " " + asked_en):  # look first
                 status(t("Looking at your screen... this takes a moment"), BUSY)
@@ -1072,7 +1080,7 @@ class App:
                 else:
                     self.tts.stop()  # drop anything said before the tool; answer again with what it got
                 if tool[0] == "search":
-                    found, sites = self._search(tool[1])
+                    found, sites = self._search(tool[1], rec, asked_en)
                 else:
                     looked = True
                     status(t("Looking at your screen... this takes a moment"), BUSY)

@@ -9,6 +9,7 @@ import ctypes
 import gc
 import hashlib
 import platform
+import re
 import threading
 from typing import Callable, Iterator, Optional
 
@@ -313,6 +314,31 @@ class LLM:
         for m in self._fit_history(history, extra=extra):
             prompt += f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n"
         return prompt
+
+    def search_words(self, history: list[dict], question: str, hint: str = "") -> tuple[str, Optional[str]]:
+        """Quick extra step before a web search: the AI turns the question + the chat so far into good search
+        words, and the town if it's about weather. -> (search words, place or None).
+        Runs on top of the cached conversation, so it only reads a few new words."""
+        ask = (f"(Tool step, hidden from the user.) My newest question: \"{question}\"\n"
+               + (f"(Idea: {hint})\n" if hint else "")
+               + f"Write the web search for exactly this newest question. If it leaves something out (which town, "
+               f"person, team or date), take it from our conversation above. Today is "
+               f"{datetime.date.today().strftime('%A %d %B %Y')}.\nAnswer in exactly two lines:\n"
+               f"SEARCH: <search words with the place / name / date>\n"
+               f"PLACE: <town, region, country> if the question is about weather, else none")
+        prompt = self._prompt(history) + f"<|im_start|>user\n{ask}<|im_end|>\n<|im_start|>assistant\nSEARCH:"
+        try:
+            with self.mutex:
+                out = self.llm.create_completion(prompt, max_tokens=48, temperature=0.0,
+                                                 stop=["<|im_end|>", "<|im_start|>", "\n\n"])["choices"][0]["text"]
+        except Exception:
+            return hint or question, None
+        words = out.split("\n")[0].strip().strip('"')
+        m = re.search(r"PLACE:\s*(.+)", out)
+        place = m.group(1).strip().strip('".') if m else ""
+        if not place or place.lower() in ("none", "n/a", "-", "unknown"):
+            place = None
+        return (words if 2 <= len(words) <= 120 else hint or question), place
 
     def chat(self, history: list[dict], user_text: str, image_uri: Optional[str],
              cancelled: Callable[[], bool], found: Optional[str] = None, lang: Optional[str] = None) -> Iterator[str]:

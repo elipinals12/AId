@@ -470,6 +470,17 @@ def _languages(ctx) -> None:
         check(tts._engine(spoken).name != "os", "Spanish voice")
         return repr(out[:50])
 
+    @step("search words come from the chat (weather follow-up finds the town)")
+    def _():
+        from . import search
+        hist = [{"role": "user", "content": "I live in Bozeman, Montana."},
+                {"role": "assistant", "content": "Nice! How can I help?"}]
+        words, place = ctx["llm"].search_words(hist, "what's the weather tomorrow?")
+        check("bozeman" in (words + " " + (place or "")).lower(), f"got {words!r} / {place!r}")
+        src = search.weather("", place)
+        check("Bozeman" in src.title, f"weather for {src.title}")
+        return f"{words!r} / {place!r}"
+
     @step("web answer cites its sources [n]")
     def _():
         from . import search
