@@ -1113,7 +1113,8 @@ class App:
             self.recording = False
             self.talk_btn.configure(text=t("Talk"), fg_color=PURPLE, hover_color=PURPLE_HI)
             self.set_status(t("Understanding you..."), BUSY)
-            self.run_bg(self._transcribe)
+            shown = self.entry.get("1.0", "end").strip()  # words already on screen: those get sent for sure
+            self.run_bg(lambda: self._transcribe(shown))
 
     def _talking(self) -> bool:
         """Mic open and they've actually said something."""
@@ -1176,9 +1177,10 @@ class App:
             self.entry.insert("1.0", text)
             self._prewarm(text)
 
-    def _transcribe(self):
+    def _transcribe(self, shown: str = ""):
+        """Done talking (pressed, or 5 s of quiet): finish the last words and send."""
         try:
-            text = self.stt.stop_and_transcribe()
+            text = self.stt.stop_and_transcribe() or shown
         except Exception as e:
             self.set_status(t("Speech problem: {e}", e=e))
             return
