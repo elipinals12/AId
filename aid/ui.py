@@ -165,6 +165,7 @@ class App:
         self.last_active = time.monotonic()
         self.heard_at = 0.0             # when the last spoken words showed up in the box
         self.queued, self.queue_job = None, None
+        self.spoken_lang = None  # language of words left in the box by Done talking
         self.dots_base, self.dots_n, self.dots_job = None, 0, None  # "Loading..." dots while busy  # question sent while busy: goes out once ready
         self.chat_list = None          # the "Chats" panel, when open
         self.acting = False            # pressing keys / typing right now (mic stays shut)
@@ -265,6 +266,13 @@ class App:
         self.entry.bind("<KP_Enter>", self._enter)
 
         self.entry.bind("<KeyRelease>", lambda _e: self.schedule_prewarm())
+        self.entry.bind("<Control-a>", self._select_all_input)
+        self.entry.bind("<Control-A>", self._select_all_input)
+        self.root.bind_all("<Control-a>", self._copy_chat, add="+")
+        self.root.bind_all("<Control-A>", self._copy_chat, add="+")
+        if platform.system() == "Darwin":
+            self.entry.bind("<Command-a>", self._select_all_input)
+            self.root.bind_all("<Command-a>", self._copy_chat, add="+")
         self.entry.bind("<KeyPress>", self._typing, add="+")
         # grow with the text (typed, spoken or pasted) and when re-wrapped by a width change
         self.entry_lines = 0
@@ -438,6 +446,28 @@ class App:
         if self.ai_label:
             self.ai_label.configure(text=text)
             self.scroll_down()
+
+    def _select_all_input(self, _e=None):
+        """Ctrl+A in the box: select everything typed (Tk's default jumps to the line start)."""
+        tb = self.entry._textbox
+        tb.tag_add("sel", "1.0", "end-1c")
+        tb.mark_set("insert", "end-1c")
+        return "break"
+
+    def _copy_chat(self, e=None):
+        """Ctrl+A anywhere else: the whole chat goes to the clipboard (chat bubbles can't be highlighted)."""
+        if e is not None and getattr(e, "widget", None) is self.entry._textbox:
+            return None
+        lines = []
+        for m in self.chat_rec.messages:
+            who = t("You") if m["role"] == "user" else "AId"
+            lines.append(m["text"] if m["role"] == "note" else f"{who}: {m['text']}")
+        if not lines:
+            return "break"
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n\n".join(lines))
+        self.set_status(t("Copied the whole chat. Paste it with Ctrl+V."))
+        return "break"
 
     def _enter(self, e):
         if e.state & 0x1:  # Shift held: let the newline through
@@ -782,11 +812,15 @@ class App:
         return text
 
     def on_send(self):
-        if self.recording:  # typed while the mic was open: the typed words win
+        if self.recording:  # still listening: finish the last words, then send
+            if self._talking() or self.entry.get("1.0", "end").strip():
+                self._finish_listening(send=True)
+                return
             self._stop_listening()
         text = self._take_input()
+        lang, self.spoken_lang = self.spoken_lang, None  # language heard when they used Done talking
         if text:
-            self.ask(text)
+            self.ask(text, lang)
         elif self.attached:  # screen added, no question: ask the obvious one
             self.ask(t("What is on my screen? Tell me simply what to do next."))
         else:  # never a silent click
@@ -1112,9 +1146,7 @@ class App:
         else:
             self.recording = False
             self.talk_btn.configure(text=t("Talk"), fg_color=PURPLE, hover_color=PURPLE_HI)
-            self.set_status(t("Understanding you..."), BUSY)
-            shown = self.entry.get("1.0", "end").strip()  # words already on screen: those get sent for sure
-            self.run_bg(lambda: self._transcribe(shown))
+            self._finish_listening(send=False)  # Done talking: words stay in the box to check, Send sends them
 
     def _talking(self) -> bool:
         """Mic open and they've actually said something."""
@@ -1156,7 +1188,7 @@ class App:
         quiet = min(self.stt.silent_for(), time.monotonic() - self.heard_at)
         left = countdown(words, quiet)
         if left == 0:
-            self.on_talk()
+            self._finish_listening(send=True)  # 5 s of quiet: send by itself
             return
         if left:
             self.talk_btn.configure(text=t("Done talking ({n})", n=left))
@@ -1177,15 +1209,26 @@ class App:
             self.entry.insert("1.0", text)
             self._prewarm(text)
 
-    def _transcribe(self, shown: str = ""):
-        """Done talking (pressed, or 5 s of quiet): finish the last words and send."""
+    def _finish_listening(self, send: bool):
+        """Close the mic and finish the last words. send: ask right away (Send, or 5 s of quiet)."""
+        self.recording = False
+        self.talk_btn.configure(text=t("Talk"), fg_color=PURPLE, hover_color=PURPLE_HI)
+        self.set_status(t("Understanding you..."), BUSY)
+        shown = self.entry.get("1.0", "end").strip()  # words already on screen are never lost
+        self.run_bg(lambda: self._transcribe(shown, send))
+
+    def _transcribe(self, shown: str = "", send: bool = True):
         try:
             text = self.stt.stop_and_transcribe() or shown
         except Exception as e:
             self.set_status(t("Speech problem: {e}", e=e))
             return
         spoken = i18n.from_whisper(self.stt.detected) if self.stt.detected else None
-        if re.search(r"\w", text or ""):
+        if re.search(r"\w", text or "") and not send:
+            self.spoken_lang = spoken
+            self.ui(lambda: (self.entry.delete("1.0", "end"), self.entry.insert("1.0", text), self.entry.focus_set()))
+            self.set_status(t("Check your words, then press Send."))
+        elif re.search(r"\w", text or ""):
             self.ui(lambda: (self.entry.delete("1.0", "end"), self.ask(text, spoken)))
         else:  # nothing said: never send an empty question to the AI
             self.ui(lambda: self.entry.delete("1.0", "end"))

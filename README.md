@@ -51,7 +51,7 @@ A free AI helper for people who find computers hard. It sits on one side of the 
 | Button | Does |
 |---|---|
 | **Talk** | On by default (hands-free): AId listens at start and again after every answer, and sends after 5 s of quiet (the countdown only starts once it has understood words; silence is never sent). The mic ignores AId's own voice. Press it before speaking (or start typing) to turn Talk off; AId remembers. Press again to turn it back on. |
-| **Send** | Ask by typing. If AId is still busy, the question waits and goes out by itself. |
+| **Send** | Ask by typing (or send what you just said). If AId is still busy, the question waits and goes out by itself. **Done talking** stops listening and leaves your words in the box to check. Ctrl+A: select all in the box; elsewhere copies the whole chat. |
 | **Show my screen** | Screenshot goes with your next question (saved in `Pictures/AId`). |
 | **Yes, do it** | Asked once: the first time AId wants to press keys/type, and the first time it wants to look at your screen. Say "yes" or press it; remembered (undo in Settings). |
 | **Interrupt** | Stops the answer, the voice, searching and looking right away, then listens again. **New chat** does the same. |
