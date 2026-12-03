@@ -22,7 +22,9 @@ class Hardware:
 
     @property
     def ram_budget_gb(self) -> float:
-        return max(0.0, min(self.ram_free_gb, self.ram_total_gb - self.headroom_gb))
+        # by total memory, not what happens to be free right now: the model file is mapped from disk, so
+        # other apps' memory just gets shared (free RAM swings a lot and made AId pick a too-small model)
+        return max(0.0, self.ram_total_gb - self.headroom_gb)
 
     @property
     def gpu_budget_gb(self) -> float:

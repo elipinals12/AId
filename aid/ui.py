@@ -163,7 +163,8 @@ class App:
                 pass
         self.last_active = time.monotonic()
         self.heard_at = 0.0             # when the last spoken words showed up in the box
-        self.queued, self.queue_job = None, None  # question sent while busy: goes out once ready
+        self.queued, self.queue_job = None, None
+        self.dots_base, self.dots_n, self.dots_job = None, 0, None  # "Loading..." dots while busy  # question sent while busy: goes out once ready
         self.chat_list = None          # the "Chats" panel, when open
         self.acting = False            # pressing keys / typing right now (mic stays shut)
         self.pending_yes = None        # consent card waiting for a spoken/typed "yes" or "no"
@@ -550,6 +551,12 @@ class App:
 
     def _show_status(self, text, progress):
         self.status.configure(text=text)
+        self.dots_base = None
+        if progress == BUSY:  # no bar sliding back and forth: the text's dots move instead
+            self.dots_base, self.dots_n = text.rstrip(". \u2026"), 0
+            if not self.dots_job:
+                self._dots()
+            progress = None
         if progress is None:
             if self.bar_shown:
                 self.bar.stop()
@@ -568,6 +575,14 @@ class App:
                 self.bar.stop()
                 self.bar.configure(mode="determinate")
             self.bar.set(progress)
+
+    def _dots(self):
+        self.dots_job = None
+        if self.dots_base is None:
+            return
+        self.dots_n = self.dots_n % 3 + 1
+        self.status.configure(text=self.dots_base + "." * self.dots_n)
+        self.dots_job = self.root.after(450, self._dots)
 
     def run_bg(self, fn):
         threading.Thread(target=fn, daemon=True).start()
