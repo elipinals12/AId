@@ -67,7 +67,16 @@ if system == "Darwin":
     import pathlib
     import re as _re
 
+    import shutil
+
+    import PIL
+
+    pil_libs = pathlib.Path(PIL.__file__).parent / ".dylibs"  # Pillow's own copies (built for old macOS): keep those
     for f in pathlib.Path("dist/AId.app/Contents").rglob("*"):
-        if _re.match(r"lib(X11|Xau|Xdmcp|xcb)[\w.-]*\.dylib$", f.name) and (f.is_file() or f.is_symlink()):
+        if f.is_symlink() or not f.is_file():
+            continue
+        if (pil_libs / f.name).exists():
+            shutil.copy2(pil_libs / f.name, f)
+        elif _re.match(r"lib(X11[\w.-]*|xcb|xcb-[\w.-]+)\.dylib$", f.name):
             f.unlink()
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", "dist/AId.app"], check=True)  # ad-hoc re-sign

@@ -1412,6 +1412,8 @@ class App:
         win.transient(self.root)
         win.minsize(400, 0)
         win.after(50, win.lift)
+        close = self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44)
+        close.pack(side="bottom", fill="x", padx=16, pady=(8, 16))  # packed first: always visible
         body = ctk.CTkScrollableFrame(win, fg_color=BG)  # scrolls on short screens / big text
         body.pack(fill="both", expand=True)
 
@@ -1535,8 +1537,6 @@ class App:
             win.after(1000, refresh)
         refresh()
 
-        close = self.btn(win, t("Close"), win.destroy, BLUE, BLUE_HI, height=44)
-        close.pack(side="bottom", fill="x", padx=16, pady=(8, 16), before=body)  # always visible
 
         def fit_window():  # as tall as the settings need, but never taller than the screen
             win.update_idletasks()

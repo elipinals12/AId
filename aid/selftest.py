@@ -211,7 +211,9 @@ def run() -> int:
         @step("AI: read instructions + save cache")
         def _():
             llm = ctx["llm"]
+            t0 = time.time()
             llm.prewarm([], "")
+            ctx["first"] = time.time() - t0
             llm.save_cache()
             check(llm._cache_path().exists(), "cache file")
 
@@ -223,7 +225,9 @@ def run() -> int:
             llm.load()
             t0 = time.time()
             llm.prewarm([], "")
-            check(time.time() - t0 < 5, f"prewarm took {time.time() - t0:.1f}s")
+            took = time.time() - t0
+            check(took < max(2.0, ctx.get("first", 99) / 2), f"cached {took:.1f}s vs first {ctx.get('first', 0):.1f}s")
+            return f"{took:.1f}s (first time {ctx.get('first', 0):.1f}s)"
 
         @step("AI: answers")
         def _():
