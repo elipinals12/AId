@@ -78,7 +78,7 @@ English, Español and Français are one click on the first screen; **More langua
 |---|---|
 | AI | Answers directly in en, es, fr, pt, de, it, ru, zh, ja, ko, vi, th, ar, id, nl, tr. Other languages: translated to English and back (NLLB-200, offline, ~620 MB, only downloaded if needed). Names may get translated. |
 | Speaking | 99 languages (Whisper), detected automatically. Others: type. |
-| Voice | Kokoro (en, es, fr, it, pt) → Piper (~60 more, ~60 MB each) → the computer's own voice. |
+| Voice | Kokoro (en, es, fr, it, pt, zh) → Piper (~60 more, ~60 MB each) → the computer's own voice (also Japanese: offline voices can't read kanji). A voice that fails to download is retried later. |
 | Buttons | Hand-translated for es, fr; auto-translated once for others. |
 
 ## System requirements

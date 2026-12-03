@@ -399,7 +399,10 @@ def _languages(ctx) -> None:
             import numpy as np
             from .stt import STT
             eng = tts._engine(code)
-            check(eng.name != "os" and hasattr(eng, "synth"), f"no natural voice ({type(eng).__name__})")
+            if code == "ja":  # by design: the computer's own Japanese voice (offline voices can't read kanji)
+                check(eng.name == "basic", f"Japanese should use the computer's voice, got {eng.name}")
+                return "computer's own voice"
+            check(eng.name != "basic", f"no natural voice for {code}")
             samples, rate = eng.synth(SAY[code], code)
             x = np.asarray(samples, np.float32)
             x16 = np.interp(np.arange(0, len(x), rate / 16000), np.arange(len(x)), x).astype(np.float32)

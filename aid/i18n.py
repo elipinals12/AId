@@ -33,7 +33,8 @@ class Lang:
 LANGS = {r[0]: Lang(*r) for r in ROWS}
 MAIN = ["en", "es", "fr"]  # quick buttons on the first screen
 KOKORO = {"en": ("af_heart", "en-us"), "es": ("ef_dora", "es"), "fr": ("ff_siwis", "fr-fr"),
-          "it": ("if_sara", "it"), "pt": ("pf_dora", "pt-br")}
+          "it": ("if_sara", "it"), "pt": ("pf_dora", "pt-br"),
+          "zh": ("zf_xiaobei", "cmn"), "zh-Hant": ("zf_xiaobei", "cmn")}  # zh: clearer than the Piper voice
 # Qwen2.5 names these as well supported; everything else goes through the translator
 NATIVE = {"en", "es", "fr", "pt", "de", "it", "ru", "zh", "zh-Hant", "ja", "ko", "vi", "th", "ar", "id", "nl", "tr"}
 

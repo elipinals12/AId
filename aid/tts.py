@@ -219,6 +219,7 @@ class TTS:
     def __init__(self, status: Callable):
         self.status = status
         self.engines: dict = {}  # one per voice, loaded on first use
+        self.failed: dict = {}   # voice -> when it last failed to load
         self.gen = 0  # bumps on every begin/stop; stale speech threads see it and quit
         self.load_lock = threading.Lock()
         self.buf = self.prefix = ""
@@ -251,14 +252,17 @@ class TTS:
     def _engine(self, lang: str = None):
         key = self._key(lang)
         with self.load_lock:
+            if key == "os":
+                return self.engines.setdefault("os", _OSVoice())
             if key not in self.engines:
+                if time.monotonic() - self.failed.get(key, -1e9) < 600:  # failed recently (offline?): try again later
+                    return self.engines.setdefault("os", _OSVoice())
                 try:
-                    if key == "os":
-                        raise RuntimeError("no natural voice for this language yet")
                     self.engines[key] = _Neural(self.status) if key == "kokoro" else _Piper(key, self.status)
                 except Exception as e:
-                    self.engines[key] = _OSVoice()
+                    self.failed[key] = time.monotonic()
                     self.status(i18n.t("Using the basic voice (natural voice couldn't load: {e})", e=e))
+                    return self.engines.setdefault("os", _OSVoice())
             return self.engines[key]
 
     # ----- streaming -----

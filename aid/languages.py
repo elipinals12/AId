@@ -78,7 +78,7 @@ ROWS = [
     ('id', 'ind_Latn', 'id', 'Indonesian', 'Bahasa Indonesia', 'id/id_ID/news_tts/medium/id_ID-news_tts-medium.onnx'),
     ('ga', 'gle_Latn', None, 'Irish', 'Gaeilge', None),
     ('it', 'ita_Latn', 'it', 'Italian', 'Italiano', 'it/it_IT/paola/medium/it_IT-paola-medium.onnx'),
-    ('ja', 'jpn_Jpan', 'ja', 'Japanese', '日本語', 'ja/ja_JP/hi_fi_captain/medium/ja_JP-hi_fi_captain-medium.onnx'),
+    ('ja', 'jpn_Jpan', 'ja', 'Japanese', '日本語', None),  # offline voices can't read kanji: the computer's own voice
     ('jv', 'jav_Latn', 'jw', 'Javanese', 'Jawa', None),
     ('kbp', 'kbp_Latn', None, 'Kabiyè', 'Kabiyè', None),
     ('kea', 'kea_Latn', None, 'Kabuverdianu', 'Kabuverdianu', None),
