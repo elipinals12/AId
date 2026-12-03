@@ -312,11 +312,43 @@ class App:
         if not self.chat_rec.messages:
             self.welcome()
         for m in self.chat_rec.messages:
-            self.bubble(m["text"], m["role"] == "user", m.get("image"))
+            if m["role"] == "note":
+                self.note(m["text"], m.get("image"))
+            else:
+                self.bubble(m["text"], m["role"] == "user", m.get("image"))
 
     def thumb(self, img, width: int):
         h = max(1, int(img.height * width / img.width))
         return ctk.CTkImage(light_image=img, dark_image=img, size=(width, h))
+
+    def _shot_thumb(self, shot, width: int = 160):
+        """Small picture of a screenshot file, or None if it's gone."""
+        try:
+            from PIL import Image
+
+            with Image.open(shot) as im:
+                small = im.convert("RGB")
+            small.thumbnail((width * 2, width * 2))
+            return self.thumb(small, width)
+        except Exception:  # file moved or deleted
+            return None
+
+    def note(self, text: str, shot=None, before=None):
+        """Small grey line in the chat: the screenshot the AI looked at, the keys it pressed. Click a picture to enlarge."""
+        row = ctk.CTkFrame(self.chat, fg_color="transparent")
+        row.pack(fill="x", pady=2, padx=4, **({"before": before} if before is not None and before.winfo_exists() else {}))
+        img = self._shot_thumb(shot) if shot else None
+        extra = {"image": img, "compound": "top"} if img else {}
+        lab = ctk.CTkLabel(row, text=text, font=self.f_small, text_color=MUTED, justify="left", anchor="w",
+                           fg_color=FIELD, corner_radius=10, padx=10, pady=6, **extra)
+        lab.pack(side="left", padx=(8, 0))
+        if img:
+            lab.bind("<Button-1>", lambda _e, p=shot: self.enlarge(p))
+            lab._label.configure(cursor="hand2")
+        self.bubbles.append(lab)
+        self._rewrap(lab)
+        self.scroll_down()
+        return lab
 
     def bubble(self, text: str, mine: bool, shot=None):
         """shot: screenshot file. Shown small; click it to see it big."""
@@ -324,14 +356,10 @@ class App:
         row.pack(fill="x", pady=5, padx=4)
         extra = {}
         if shot:
-            try:
-                from PIL import Image
-
-                with Image.open(shot) as im:
-                    small = im.convert("RGB")
-                small.thumbnail((440, 440))
-                extra = {"image": self.thumb(small, 220), "compound": "top"}
-            except Exception:  # file moved or deleted
+            img = self._shot_thumb(shot)
+            if img:
+                extra = {"image": img, "compound": "top"}
+            else:
                 text = f"[{t('Screenshot')}]\n{text}"
                 shot = None
         lab = ctk.CTkLabel(row, text=text, font=self.f_body, text_color=TEXT, justify="left", anchor="w",
@@ -816,6 +844,12 @@ class App:
         else:
             self.queue_job = self.root.after(500, self._send_queued)
 
+    def _show_look(self, path, notes: list):
+        """The screenshot the AI just took: small picture in the chat, above its answer."""
+        text = t("I looked at your screen (click to see it big)")
+        notes.append((text, path))
+        self.ui(lambda: self.ai_label and self.note(text, path, before=self.ai_label.master))
+
     def _search(self, query: str):
         """Search in the background while the user watches the sources go by. -> (text for the AI, sites)"""
         if self.cancel:
@@ -882,6 +916,7 @@ class App:
     def _answer(self, text: str, uri, shot, rec):
         try:
             status = lambda *a: self.cancel or self.set_status(*a)  # after Stop: say nothing more
+            user_shot, notes = shot, []  # notes: screenshots the AI took itself, shown + kept in the chat
             status(t("Looking at your screen... this takes a moment") if uri else t("Thinking..."), BUSY)
             L = i18n.cur()
             pivot = not i18n.native()  # weak language for the AI: it works in English, we translate
@@ -900,6 +935,7 @@ class App:
                 looked = True
                 if got:
                     shot, uri = got[0], got[1]
+                    self._show_look(got[0], notes)
             for _round in range(3):
                 if self.cancel:
                     break  # answer, or use a tool (search / look) and answer again
@@ -951,6 +987,7 @@ class App:
                     got = self._look()
                     if got:
                         shot, uri = got[0], got[1]
+                        self._show_look(got[0], notes)
             final = done_out if pivot and self.cancel else control.visible(reply)
             if pivot and not self.cancel:
                 final = (done_out + " " + from_en(final[done_en:])).strip()
@@ -967,12 +1004,14 @@ class App:
             if final:
                 self.ui(lambda r=shown: self.stream_to_ai(r))
             if actions:
-                self.ui(lambda: self.confirm_card(actions))
+                self.ui(lambda: self.confirm_card(actions, rec))
             if not reply:
                 self.ui(lambda: self.stream_to_ai(t("(stopped)")))
             else:
                 said = asked_en + ("\n(I shared a screenshot of my screen.)" if uri else "")
-                rec.add("user", text, said, shot)  # the AI gets text only; the picture stays on screen
+                rec.add("user", text, said, user_shot)  # the AI gets text only; the picture stays on screen
+                for n in notes:
+                    rec.add("note", n[0], "", n[1])
                 rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) in ("SEARCH", "LOOK") else m.group(0), reply))
                 rec.save()
         except Exception as e:
@@ -1116,13 +1155,13 @@ class App:
         self.scroll_down()
         return msg
 
-    def confirm_card(self, actions):
+    def confirm_card(self, actions, rec=None):
         steps = "\n".join(f"\u2022 {a.describe()}" for a in actions)
 
         def go(msg):
             msg.configure(text=t("Doing it...") + f"\n{steps}")
             self.acting = True
-            self.run_bg(lambda: self._do_actions(actions, msg, steps))
+            self.run_bg(lambda: self._do_actions(actions, msg, steps, rec=rec))
         if self.cfg["allow_keys"]:
             go(self._ask_yes(t("Doing it...") + f"\n{steps}", None))
             return
@@ -1133,6 +1172,7 @@ class App:
                 go(msg)
             else:
                 msg.configure(text=t("Okay, I won't do it.") + f"\n{steps}")
+                self._keep_note(rec, t("Okay, I won't do it.") + f"\n{steps}")
                 self.idle_status()
                 self._auto_listen()
         self._ask_yes(f"{t('I can do this on your computer:')}\n{steps}\n\n"
@@ -1164,7 +1204,15 @@ class App:
             self.ui(lambda: self.pending_yes and self.pending_yes(False))
         return box.get("yes", False)
 
-    def _do_actions(self, actions, msg, steps, step_aside=True):
+    def _keep_note(self, rec, text: str):
+        if rec is not None:
+            rec.add("note", text, "")
+            try:
+                rec.save()
+            except Exception:
+                pass
+
+    def _do_actions(self, actions, msg, steps, step_aside=True, rec=None):
         """step_aside: hide AId first so the window used before it gets the keys."""
         if self.recording and not self._talking():  # mic open from hands-free: the keys aren't for us
             self.ui(self._stop_listening)
@@ -1174,13 +1222,18 @@ class App:
                 self.ui(self.root.withdraw)
                 time.sleep(0.7)
             self.cancel = False
+            done = []
             for i, a in enumerate(actions):
                 if self.cancel:  # Stop / New chat: no more keys
                     break
                 control.run(a)
+                done.append(a)
                 nxt = actions[i + 1] if i + 1 < len(actions) else None
                 time.sleep(1.5 if a.kind == "keys" and nxt and nxt.kind == "type" else 0.3)  # a window may be opening
-            result = t("Done \u2713") + f"\n{steps}"
+            if len(done) == len(actions):
+                result = t("Done \u2713") + f"\n{steps}"
+            else:
+                result = t("Stopped.") + "\n" + "\n".join(f"\u2022 {a.describe()}" for a in done)
         except Exception as e:
             result = t("I couldn't do that ({e}).", e=e) + f"\n{steps}"
         finally:
@@ -1188,6 +1241,7 @@ class App:
             if step_aside:
                 self.ui(self.bring_to_front)
         self.ui(lambda: msg.winfo_exists() and msg.configure(text=result))
+        self._keep_note(rec, result)  # what was pressed / typed stays in the chat
         self.acting = False
         self.ui(self.idle_status)
         self.ui(self._auto_listen)

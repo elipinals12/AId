@@ -85,6 +85,8 @@ def run() -> int:
         c = chats.Chat()
         c.add("user", "hi", "hi")
         c.add("assistant", "hello", "hello")
+        c.add("note", "Done\n- Press Ctrl + C", "")
+        check([m["role"] for m in c.history] == ["user", "assistant"], "notes must not go to the AI")
         c.save()
         check(chats.load(c.id).messages[0]["text"] == "hi", "chat round trip")
         chats.delete(c.id) if hasattr(chats, "delete") else None
@@ -114,7 +116,7 @@ def run() -> int:
         from .screen import capture
         path, uri, img = capture()
         check(uri.startswith("data:image") and img.width > 0, "image")
-        ctx["shot"] = uri
+        ctx["shot"], ctx["shot_path"] = uri, path
         return f"{img.width}x{img.height}"
 
     @step("web search")
@@ -286,6 +288,11 @@ def run() -> int:
             if b.winfo_exists() and getattr(b, "_text_label", None):
                 check(b.winfo_reqheight() <= b._apply_widget_scaling(b._desired_height) + 1,
                       f"'{b.cget('text')}' text taller than its button")
+        app.chat_rec.add("user", "hi", "hi")
+        app.chat_rec.add("note", "I looked at your screen", "", ctx.get("shot_path"))
+        app.chat_rec.add("assistant", "hello", "hello")
+        app.render_chat()  # chat with a screenshot note and a keys note
+        r.update()
         app.new_chat()
         app.on_stop()
         r.update()

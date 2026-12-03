@@ -21,7 +21,7 @@ class Chat:
     @property
     def history(self) -> list[dict]:
         """What the AI sees: the whole conversation as text."""
-        return [{"role": m["role"], "content": m["content"]} for m in self.messages]
+        return [{"role": m["role"], "content": m["content"]} for m in self.messages if m["role"] != "note"]
 
     def add(self, role: str, text: str, content: str, image: Optional[Path] = None) -> None:
         self.messages.append({"role": role, "text": text, "content": content,
