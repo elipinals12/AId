@@ -60,11 +60,13 @@ class STT:
         if self.detected is not None or len(audio) < RATE * 1.5:
             return
         try:
-            lang, prob, _all = self._load().detect_language(audio)
+            lang, prob, probs = self._load().detect_language(audio)
         except Exception:
             self.detected = self.lang
             return
-        self.detected = lang if prob >= 0.75 else self.lang
+        chosen = dict(probs).get(self.lang, 0.0)
+        # switch only when they clearly speak something else: accents easily look like English to Whisper
+        self.detected = lang if lang != self.lang and prob >= 0.8 and chosen < 0.05 else self.lang
 
     def _transcribe(self, audio: np.ndarray) -> str:
         self._detect(audio)

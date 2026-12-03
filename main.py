@@ -3,10 +3,16 @@ import socket
 import sys
 
 # windowed builds have no console: libraries that print/progress-bar would crash on None
+# and any text (Hindi, Chinese...) a library prints must never crash it on a Windows code page
 if sys.stdout is None:
-    sys.stdout = open(os.devnull, "w")
+    sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
 if sys.stderr is None:
-    sys.stderr = open(os.devnull, "w")
+    sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 if getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
     # mic library ships inside the app; use the system's if it has one

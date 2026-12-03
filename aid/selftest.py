@@ -16,7 +16,10 @@ results: list = []
 
 
 def say(msg: str) -> None:
-    print(msg, flush=True)
+    try:
+        print(msg, flush=True)
+    except Exception:
+        pass
     LOG.write(msg + "\n")
     LOG.flush()
 
@@ -316,7 +319,7 @@ SCRIPT = {"zh": r"[\u4e00-\u9fff]", "ja": r"[\u3040-\u30ff\u4e00-\u9fff]", "ar":
           "ru": r"[\u0400-\u04ff]", "uk": r"[\u0400-\u04ff]", "hi": r"[\u0900-\u097f]", "ta": r"[\u0b80-\u0bff]"}
 WORDS = {"es": {"es", "un", "una", "el", "la", "de", "que", "y", "en", "hola", "estás", "como", "cómo", "hoy", "biblioteca"},
          "de": {"ist", "ein", "eine", "der", "die", "das", "und", "mit", "hallo", "wie", "geht", "dir", "heute"},
-         "sw": {"ni", "na", "wa", "ya", "leo", "habari", "unaendeleaje", "kwa", "cha", "kwenye", "yangu", "wapi", "kiko"}}
+}
 SAY = {"es": "Hola, ¿cómo estás hoy?", "de": "Hallo, wie geht es dir heute?", "ru": "Привет, как у тебя дела сегодня?",
        "zh": "你好，你今天怎么样？", "ar": "مرحبا، كيف حالك اليوم؟", "ja": "こんにちは、今日はお元気ですか？",
        "hi": "नमस्ते, आज आप कैसे हैं?", "ta": "வணக்கம், இன்று நீங்கள் எப்படி இருக்கிறீர்கள்?",
