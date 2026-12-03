@@ -59,6 +59,7 @@ _END = re.compile(r"(.+?[.!?:;])(\s+|$)|(.+?)\n+", re.S)  # sentence or line, th
 
 
 def clean(text: str) -> str:
+    text = re.sub(r"\[\d+\]", "", text)  # source numbers aren't read out
     text = re.sub(r"[*_`#>|]+", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -261,12 +262,12 @@ class TTS:
             return self.engines[key]
 
     # ----- streaming -----
-    def begin(self) -> None:
+    def begin(self, lang: str = None) -> None:
         """Start a new spoken answer, in the chosen language."""
         self.stop()
         gen = self.gen
         self.buf, self.prefix = "", ""
-        self.lang = i18n.lang()
+        self.lang = lang if lang in i18n.LANGS else i18n.lang()  # the answer's language picks the voice
         self.text_q = text_q = queue.Queue()
         lang = self.lang
         audio_q: queue.Queue = queue.Queue(maxsize=2)

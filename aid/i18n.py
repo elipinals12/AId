@@ -60,6 +60,51 @@ def set_lang(code: str) -> None:
             pass
 
 
+_SCRIPTS = [(r"[\u3040-\u30ff]", "ja"), (r"[\uac00-\ud7af]", "ko"), (r"[\u4e00-\u9fff]", "zh"),
+            (r"[\u0600-\u06ff]", "ar"), (r"[\u0400-\u04ff]", "ru"), (r"[\u0900-\u097f]", "hi"),
+            (r"[\u0e00-\u0e7f]", "th"), (r"[\u0b80-\u0bff]", "ta"), (r"[\u0980-\u09ff]", "bn"),
+            (r"[\u0370-\u03ff]", "el"), (r"[\u0590-\u05ff]", "he")]
+_STOP = {"en": "the is are you what how do i my can please it this to and of in",
+         "es": "el la los las es son que qué cómo por para una un yo mi puedes de en y está hola gracias",
+         "fr": "le la les est sont que quoi comment pour une un je mon peux de et vous bonjour merci",
+         "de": "der die das ist sind was wie für eine ein ich mein kannst und nicht hallo danke",
+         "pt": "o a os as é são que como para uma um eu meu pode de em e você olá obrigado",
+         "it": "il lo la gli è sono che come per una un io mio puoi di e ciao grazie"}
+_STOP = {k: set(v.split()) for k, v in _STOP.items()}
+
+
+def from_whisper(code: str) -> Optional[str]:
+    """Whisper language code -> ours (the chosen language wins when they share one)."""
+    if cur().whisper == code:
+        return _cur
+    if code in LANGS and LANGS[code].whisper == code:
+        return code
+    return next((k for k, L in LANGS.items() if L.whisper == code), None)
+
+
+def guess(text: str) -> Optional[str]:
+    """Rough language of a typed message: by script, or by common words for Latin-script languages.
+    None = can't tell (keep the chosen language)."""
+    letters = re.findall(r"[^\W\d_]", text)
+    if not letters:
+        return None
+    for pat, code in _SCRIPTS:
+        if len(re.findall(pat, text)) >= len(letters) * 0.3:
+            if code in ("zh", "ru", "ar") and LANGS[_cur].nllb and LANGS[_cur].nllb[-4:] == LANGS[code].nllb[-4:]:
+                return _cur  # same script as the chosen language (e.g. Ukrainian vs Russian): keep it
+            if code == "ru" and re.search(r"[іїєґІЇЄҐ]", text):
+                return "uk"
+            return code
+    words = re.findall(r"[^\W\d_]+", text.lower())
+    if len(words) < 3:
+        return None
+    score = {k: sum(w in v for w in words) for k, v in _STOP.items()}
+    best = max(score, key=score.get)
+    if score[best] >= 2 and score[best] > 2 * sorted(score.values())[-2]:
+        return best
+    return None
+
+
 def native(code: str = None) -> bool:
     """True = the AI handles this language itself (or no translator covers it, so it must try)."""
     code = code or _cur
@@ -148,6 +193,8 @@ STRINGS = {
         "Back": "Volver",
         "Starting...": "Iniciando...",
         "Stop": "Parar",
+        "Interrupt": "Interrumpir",
+        "Sources:": "Fuentes:",
         "Talk": "Hablar",
         "Done talking": "Ya terminé",
         "Stop listening": "Dejar de escuchar",
@@ -259,6 +306,8 @@ STRINGS = {
         "Back": "Retour",
         "Starting...": "Démarrage...",
         "Stop": "Arrêter",
+        "Interrupt": "Interrompre",
+        "Sources:": "Sources :",
         "Talk": "Parler",
         "Done talking": "J'ai fini",
         "Stop listening": "Arrêter d'écouter",

@@ -50,11 +50,12 @@ A free AI helper for people who find computers hard. It sits on one side of the 
 
 | Button | Does |
 |---|---|
-| **Talk** | On by default (hands-free): AId listens at start and again after every answer, and sends after 5 s of quiet. Press it before speaking (or start typing) to turn Talk off; AId remembers. Press again to turn it back on. |
-| **Send** | Ask by typing. |
+| **Talk** | On by default (hands-free): AId listens at start and again after every answer, and sends after 5 s of quiet (the countdown only starts once it has understood words; silence is never sent). The mic ignores AId's own voice. Press it before speaking (or start typing) to turn Talk off; AId remembers. Press again to turn it back on. |
+| **Send** | Ask by typing. If AId is still busy, the question waits and goes out by itself. |
 | **Show my screen** | Screenshot goes with your next question (saved in `Pictures/AId`). |
 | **Yes, do it** | Asked once: the first time AId wants to press keys/type, and the first time it wants to look at your screen. Say "yes" or press it; remembered (undo in Settings). |
-| **Stop** | Stops the answer and the voice. |
+| **Interrupt** | Stops the answer, the voice, searching and looking right away, then listens again. **New chat** does the same. |
+| **Stop** | Shuts AId down completely. |
 | **New chat** / **Chats** | Start fresh / reopen any earlier chat (screenshots kept, click to enlarge) and keep going. |
 | **◀ ▶** | Flip sides. Drag the edge to resize. |
 | **Settings** | Language, read aloud, hands-free, voice speed (0.25×–3×), ask before looking / pressing keys, web search on/off, text size. **Advanced**: AI model. |
@@ -63,20 +64,20 @@ A free AI helper for people who find computers hard. It sits on one side of the 
 
 | Tag the AI writes | Does |
 |---|---|
-| `[SEARCH: words]` | Searches the web (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages, answers from them and names the sources. You see the sites go by while it reads. Questions that are clearly about something current search straight away. |
-| `[LOOK]` | Takes a screenshot and answers again with it, like pressing **Show my screen** itself (also automatic for "what's this error on my screen?"). |
-| `[KEYS: ctrl+c]` / `[TYPE: text]` | Presses keys / types, several in a row, in the window you used last. E.g. *"open the terminal and run abc123"* → opens it, types, presses Enter. Only when you ask; never for greetings or small talk. |
+| `[SEARCH: words]` | Only for facts that change (news, weather, prices, scores, who holds a job now; never for computer help). Searches the web (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages and answers from them, citing [1], [2]; clickable source links appear under the answer. |
+| `[LOOK]` | Says "this takes a moment", takes a screenshot and answers again with it, like pressing **Show my screen** itself (also automatic for "what's this error on my screen?"). The screenshot shows small in the chat; click to enlarge. |
+| `[KEYS: ctrl+c]` / `[TYPE: text]` | Presses keys / types, several in a row, in the window you used last. E.g. *"open the terminal and run abc123"* → opens it, types, presses Enter. Only when you ask; never for greetings or small talk. What it pressed/typed stays in the chat. |
 
 AId remembers the whole conversation. Old screenshots stay in the chat but only the text goes back to the AI, so it stays fast.
 
 ## Languages (~200)
 
-English, Español and Français are one click on the first screen; **More languages** has a search for the rest. First launch uses your computer's language. Each step takes the best route available:
+English, Español and Français are one click on the first screen; **More languages** has a search for the rest. First launch uses your computer's language. You can also just switch: speak or type in another language and AId hears it, answers in it and speaks with that language's voice. "Say this in Spanish" / "translate my screen into Hindi" work too. Each step takes the best route available:
 
 | Step | How |
 |---|---|
 | AI | Answers directly in en, es, fr, pt, de, it, ru, zh, ja, ko, vi, th, ar, id, nl, tr. Other languages: translated to English and back (NLLB-200, offline, ~620 MB, only downloaded if needed). Names may get translated. |
-| Speaking | 99 languages (Whisper). Others: type. |
+| Speaking | 99 languages (Whisper), detected automatically. Others: type. |
 | Voice | Kokoro (en, es, fr, it, pt) → Piper (~60 more, ~60 MB each) → the computer's own voice. |
 | Buttons | Hand-translated for es, fr; auto-translated once for others. |
 
@@ -95,7 +96,7 @@ Mac: allow **Microphone**, **Accessibility** (typing) and **Screen Recording** (
 
 ## AI models
 
-One vision model reads text and screenshots. AId picks the biggest that fits while leaving ≥4 GB (or ¼ of RAM) free; on CPU it stops at Medium. Starts with whatever is already downloaded, fetches the best one in the background and switches when idle. Falls back to a smaller one if loading fails.
+One vision model reads text and screenshots. AId picks the biggest that fits in total memory while leaving ≥4 GB (or ¼ of RAM) for other apps (16 GB → Medium); on CPU it stops at Medium. Change it in **Settings → Advanced**. Starts with whatever is already downloaded, fetches the best one in the background and switches when idle. Falls back to a smaller one if loading fails.
 
 | Size | Model | Needs |
 |---|---|---|
@@ -104,7 +105,7 @@ One vision model reads text and screenshots. AId picks the biggest that fits whi
 | Large | Qwen2.5-VL 32B | 25 GB |
 | Huge | Qwen2.5-VL 72B | 55 GB |
 
-Text replies start almost instantly: AId reads along while you type or talk, and the conversation stays cached. Screenshot questions are slower on CPU.
+Text replies start almost instantly: AId reads along while you type or talk, and the conversation stays cached. Its instructions are read once and saved, so later starts skip that (~20 s on CPU). Screenshot questions are slower on CPU (up to a minute).
 
 ## Under the hood
 
@@ -116,7 +117,7 @@ Text replies start almost instantly: AId reads along while you type or talk, and
 | Translation | NLLB-200 distilled 600M, int8, CTranslate2 (CC-BY-NC: fine, AId is non-profit) |
 | Window | customtkinter |
 
-**Updates:** automatic. Every 6 h AId checks the latest GitHub release, downloads it quietly, and switches to it at the next start or after 15 min untouched (the open chat comes back).
+**Updates:** automatic. Shortly after start and then every 6 h AId checks the latest GitHub release, downloads it quietly, and switches to it at the next start or after 15 min untouched (the open chat comes back).
 
 **Install:** the install scripts fetch the right file from the latest release and open it (no Gatekeeper/SmartScreen prompt). Any downloaded copy installs itself on first run, adds shortcuts, and later downloads update it in place. Only one AId runs at a time.
 
@@ -135,4 +136,5 @@ python main.py
 
 - NVIDIA GPU: install llama-cpp-python with `CMAKE_ARGS="-DGGML_CUDA=on"` first.
 - Build: `pip install pyinstaller && python build.py` → `dist/`.
+- Self-test (every part for real: AI, stop, voice, hearing, languages, translation, search, screenshot, keys, window): `AID_SELFTEST=1 python main.py` (or the built app); `AID_SELFTEST=quick` skips the AI model. Writes `selftest.log` in the settings folder. CI runs it on every build and on older Windows/macOS and several Linux distros.
 - Release: push a tag like `v0.2.0` (CI writes it into `aid/version.py`; installed copies update to it by themselves). CI builds Windows, Mac (Apple chip + Intel) and Linux (on Debian 11, PortAudio bundled) and attaches the install scripts.

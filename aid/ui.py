@@ -34,6 +34,7 @@ PURPLE, PURPLE_HI = "#5e4890", "#6d56a4"    # Talk, switches
 RED, RED_HI = "#8e3a4f", "#a3455c"
 BLUE, BLUE_HI = "#34508c", "#3e5ea2"
 GREY, GREY_HI = "#2d2a3d", "#3a3650"
+LINK = "#8fb4ff"     # clickable source links
 BORDER = "#4b4664"  # thin edge on every button
 RADIUS = 8  # slightly rounded
 WELCOME = ("Hi! I'm AId.\nType a question below, or press Talk and say it.\n"
@@ -182,6 +183,7 @@ class App:
         self.f_body = ctk.CTkFont(family="Helvetica")
         self.f_big = ctk.CTkFont(family="Helvetica", weight="bold")
         self.f_small = ctk.CTkFont(family="Helvetica")
+        self.f_link = ctk.CTkFont(family="Helvetica", underline=True)
         self._build()
         self.apply_text_size()
         self.render_chat()
@@ -241,8 +243,10 @@ class App:
 
         row2 = ctk.CTkFrame(bottom, fg_color="transparent")
         row2.pack(side="bottom", fill="x", pady=(8, 0))
-        self.stop_btn = self.btn(row2, t("Stop"), self.on_stop)
-        self.stop_btn.pack(fill="x")
+        self.stop_btn = self.btn(row2, t("Interrupt"), self.on_interrupt)  # stop the answer + voice, listen again
+        self.quit_btn = self.btn(row2, t("Stop"), self.quit, RED, RED_HI, width=90)  # shuts AId down
+        self.quit_btn.pack(side="right", fill="y", padx=(8, 0))
+        self.stop_btn.pack(side="left", fill="x", expand=True)
 
         self.talk_btn = self.btn(bottom, t("Talk"), self.on_talk, PURPLE, PURPLE_HI)
         self.talk_btn.pack(side="bottom", fill="x", pady=(8, 0))
@@ -317,6 +321,8 @@ class App:
                 self.note(m["text"], m.get("image"))
             else:
                 self.bubble(m["text"], m["role"] == "user", m.get("image"))
+                if m.get("links"):
+                    self.links_row(m["links"])
 
     def thumb(self, img, width: int):
         h = max(1, int(img.height * width / img.width))
@@ -350,6 +356,20 @@ class App:
         self._rewrap(lab)
         self.scroll_down()
         return lab
+
+    def links_row(self, links, before=None):
+        """Sources under an answer: [1] site.com, click to open it in the browser."""
+        import webbrowser
+
+        row = ctk.CTkFrame(self.chat, fg_color="transparent")
+        row.pack(fill="x", pady=(0, 4), padx=(16, 4), **({"before": before} if before is not None else {}))
+        ctk.CTkLabel(row, text=t("Sources:"), font=self.f_small, text_color=MUTED).pack(side="left", padx=(0, 6))
+        for n, site, url in links[:6]:
+            lab = ctk.CTkLabel(row, text=f"[{n}] {site}", font=self.f_link, text_color=LINK, cursor="hand2")
+            lab.pack(side="left", padx=(0, 8))
+            lab.bind("<Button-1>", lambda _e, u=url: webbrowser.open(u))
+        self.scroll_down()
+        return row
 
     def bubble(self, text: str, mine: bool, shot=None):
         """shot: screenshot file. Shown small; click it to see it big."""
@@ -452,6 +472,7 @@ class App:
         self.f_body.configure(size=s)
         self.f_big.configure(size=s + 3)
         self.f_small.configure(size=max(12, s - 2))
+        self.f_link.configure(size=max(12, s - 2))
         self.entry_lines = 0  # force a re-measure with the new font
         self.root.after_idle(self._grow_entry)
         self.talk_btn.configure(height=int(s * 2.4))
@@ -815,7 +836,26 @@ class App:
                 self.stream_to_ai(t("(stopped)"))
             self.set_status(t("Stopped."))
 
-    def ask(self, text: str):
+    def on_interrupt(self):
+        """Stop the answer and the voice, then listen again (hands-free)."""
+        self.on_stop()
+        if i18n.cur().whisper and not self.load_failed:
+            self.root.after(300, lambda: self.recording or self.on_talk())
+
+    def quit(self):
+        """Shut everything down: answer, voice, mic, window."""
+        self.on_stop()
+        try:
+            self.stt.cancel()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        finally:
+            os._exit(0)
+
+    def ask(self, text: str, lang: str = None):
+        """lang: language they spoke this in (heard by speech-to-text), when it isn't the chosen one."""
         if self.pending_yes:
             answer, self.pending_yes = self.pending_yes, None
             yes = bool(control.YES.match(text))
@@ -842,7 +882,8 @@ class App:
         self.clear_attachment()
         self.ai_label = self.bubble("...", mine=False)
         rec = self.chat_rec
-        self.run_bg(lambda: self._answer(text, uri, shot, rec))
+        lang = lang or i18n.guess(text) or i18n.lang()
+        self.run_bg(lambda: self._answer(text, uri, shot, rec, lang))
 
     def _send_queued(self):
         self.queue_job = None
@@ -866,7 +907,7 @@ class App:
         self.ui(lambda: self.ai_label and self.note(text, path, before=self.ai_label.master))
 
     def _search(self, query: str):
-        """Search in the background while the user watches the sources go by. -> (text for the AI, sites)"""
+        """Search in the background while the user watches the sources go by. -> (text for the AI, [(n, site, url)])"""
         if self.cancel:
             return None, []
         self.set_status(t("Searching the web: {q}", q=query), BUSY)
@@ -899,7 +940,7 @@ class App:
         if not found:
             return ("(The web search found nothing; maybe there is no internet. Answer from what you know "
                     "and say it may be out of date.)"), []
-        return search.as_context(query, found), sites
+        return search.as_context(query, found), [(i, s.site, s.url) for i, s in enumerate(found, 1)]
 
     def _look(self):
         """Screenshot for the AI's [LOOK]: hide, grab, come back. From a background thread."""
@@ -928,15 +969,16 @@ class App:
                 break
         return None if self.cancel else box.get("shot")
 
-    def _answer(self, text: str, uri, shot, rec):
+    def _answer(self, text: str, uri, shot, rec, lang: str = None):
         try:
             status = lambda *a: self.cancel or self.set_status(*a)  # after Stop: say nothing more
             user_shot, notes = shot, []  # notes: screenshots the AI took itself, shown + kept in the chat
             status(t("Looking at your screen... this takes a moment") if uri else t("Thinking..."), BUSY)
-            L = i18n.cur()
-            pivot = not i18n.native()  # weak language for the AI: it works in English, we translate
+            lang = lang if lang in i18n.LANGS else i18n.lang()  # they may speak another language than the chosen one
+            L = i18n.LANGS[lang]
+            pivot = not i18n.native(lang)  # weak language for the AI: it works in English, we translate
             to_en = lambda s: self.tr(s, L.nllb, "eng_Latn")
-            from_en = lambda s: self.tr(s, "eng_Latn", L.nllb)
+            from_en = lambda s: self.tr.keep_foreign(s, "eng_Latn", L.nllb)  # quotes / other scripts stay
             asked_en = to_en(text) if pivot else text
             speak = self.cfg["speak"]
             web = self.cfg["web"]
@@ -955,9 +997,10 @@ class App:
                 if self.cancel:
                     break  # answer, or use a tool (search / look) and answer again
                 if speak:
-                    self.tts.begin()  # voice starts on the first finished sentence
+                    self.tts.begin(lang)  # voice starts on the first finished sentence, in the answer's language
                 reply, spoken, done_en, done_out, tool = "", 0, 0, "", None
-                for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel, found):
+                for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel, found,
+                                         None if pivot else lang):
                     if not reply:
                         status(t("Answering..."), BUSY)
                     reply += tok
@@ -1009,15 +1052,19 @@ class App:
                 if speak and len(final) > spoken:
                     self.tts.feed(final[spoken:])
             asked = " ".join([m["content"] for m in rec.history[-2:] if m["role"] == "user"] + [asked_en])
-            strict = pivot or i18n.lang() in control.TYPE_WORDS_FOR
+            strict = pivot or lang in control.TYPE_WORDS_FOR
             actions = [] if self.cancel else control.parse(reply, asked, strict, asked_en)
             if speak and actions and not self.cfg["allow_keys"]:
                 self.tts.feed(" " + t("Should I do it? Say yes or no."))
             if speak:
                 self.tts.stop() if self.cancel else self.tts.end()
-            shown = final + ("\n\n" + t("Sources: {list}", list=", ".join(sites[:4])) if final and sites else "")
+            shown = final
+            cited = {int(n) for n in re.findall(r"\[(\d+)\]", final)}
+            links = [x for x in sites if x[0] in cited] or sites[:4] if final and sites else []
             if final:
                 self.ui(lambda r=shown: self.stream_to_ai(r))
+            if links:
+                self.ui(lambda: self.links_row(links))
             if actions:
                 self.ui(lambda: self.confirm_card(actions, rec))
             if not reply:
@@ -1028,6 +1075,8 @@ class App:
                 for n in notes:
                     rec.add("note", n[0], "", n[1])
                 rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) in ("SEARCH", "LOOK") else m.group(0), reply))
+                if links:
+                    rec.messages[-1]["links"] = [list(x) for x in links]
                 rec.save()
         except Exception as e:
             if not self.cancel:
@@ -1133,8 +1182,9 @@ class App:
         except Exception as e:
             self.set_status(t("Speech problem: {e}", e=e))
             return
+        spoken = i18n.from_whisper(self.stt.detected) if self.stt.detected else None
         if re.search(r"\w", text or ""):
-            self.ui(lambda: (self.entry.delete("1.0", "end"), self.ask(text)))
+            self.ui(lambda: (self.entry.delete("1.0", "end"), self.ask(text, spoken)))
         else:  # nothing said: never send an empty question to the AI
             self.ui(lambda: self.entry.delete("1.0", "end"))
             self.set_status(t("I didn't hear anything. Try again a bit louder."))

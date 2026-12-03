@@ -262,6 +262,9 @@ def run() -> int:
             check("red" in out.lower(), f"said {out!r}")
             return repr(out[:40])
 
+    if not quick:
+        _languages(ctx)
+
     @step("window: opens, Send hint, settings + model buttons", desktop=True)
     def _():
         os.environ["AID_SMOKE"] = "1"  # don't load the model inside the window
@@ -291,7 +294,9 @@ def run() -> int:
         app.chat_rec.add("user", "hi", "hi")
         app.chat_rec.add("note", "I looked at your screen", "", ctx.get("shot_path"))
         app.chat_rec.add("assistant", "hello", "hello")
-        app.render_chat()  # chat with a screenshot note and a keys note
+        app.chat_rec.messages[-1]["links"] = [[1, "bbc.com", "https://www.bbc.com"]]
+        app.render_chat()  # chat with a screenshot note, keys note and a source link
+        check(app.stop_btn.cget("text") == "Interrupt" and app.quit_btn.cget("text") == "Stop", "buttons")
         r.update()
         app.new_chat()
         app.on_stop()
@@ -302,3 +307,187 @@ def run() -> int:
     say(f"\n{len(results) - len(fails)}/{len(results)} passed" + (f"; FAILED: {', '.join(fails)}" if fails else ""))
     LOG.close()
     return 1 if fails else 0
+
+
+# ---------------------------------------------------------------- languages
+import re  # noqa: E402
+
+SCRIPT = {"zh": r"[\u4e00-\u9fff]", "ja": r"[\u3040-\u30ff\u4e00-\u9fff]", "ar": r"[\u0600-\u06ff]",
+          "ru": r"[\u0400-\u04ff]", "uk": r"[\u0400-\u04ff]", "hi": r"[\u0900-\u097f]", "ta": r"[\u0b80-\u0bff]"}
+WORDS = {"es": {"es", "un", "una", "el", "la", "de", "que", "y", "en", "hola", "estás", "como", "cómo", "hoy", "biblioteca"},
+         "de": {"ist", "ein", "eine", "der", "die", "das", "und", "mit", "hallo", "wie", "geht", "dir", "heute"},
+         "sw": {"ni", "na", "wa", "ya", "leo", "habari", "unaendeleaje", "kwa", "cha", "kwenye", "yangu", "wapi", "kiko"}}
+SAY = {"es": "Hola, ¿cómo estás hoy?", "de": "Hallo, wie geht es dir heute?", "ru": "Привет, как у тебя дела сегодня?",
+       "zh": "你好，你今天怎么样？", "ar": "مرحبا، كيف حالك اليوم؟", "ja": "こんにちは、今日はお元気ですか？",
+       "hi": "नमस्ते, आज आप कैसे हैं?", "ta": "வணக்கம், இன்று நீங்கள் எப்படி இருக்கிறீர்கள்?",
+       "sw": "Habari, unaendeleaje leo?", "uk": "Привіт, як у тебе справи сьогодні?"}
+ASK = {"es": "¿Qué es un teclado? Responde en una frase.", "de": "Was ist eine Tastatur? Antworte in einem Satz.",
+       "ru": "Что такое клавиатура? Ответь одним предложением.", "zh": "键盘是什么？用一句话回答。",
+       "ar": "ما هي لوحة المفاتيح؟ أجب بجملة واحدة.", "ja": "キーボードとは何ですか？一文で答えてください。",
+       "hi": "कीबोर्ड क्या है? एक वाक्य में उत्तर दें।"}
+
+
+def in_lang(code: str, text: str) -> bool:
+    if code in SCRIPT:
+        letters = re.findall(r"\w", text)
+        return bool(letters) and len(re.findall(SCRIPT[code], text)) >= len(letters) * 0.4
+    words = re.findall(r"\w+", text.lower())
+    from .translate import _english
+    if code not in WORDS:
+        return bool(words) and not _english(text)
+    return bool(set(words) & WORDS[code]) and not _english(text)
+
+
+def _answer(ctx, text: str, uri=None) -> str:
+    """Same route as the app: languages the AI is weak in go through the translator both ways."""
+    from . import i18n
+    L, llm, tr = i18n.cur(), ctx["llm"], ctx["tr"]
+    pivot = not i18n.native()
+    asked = tr(text, L.nllb, "eng_Latn") if pivot else text
+    out = "".join(llm.chat([], asked, uri, lambda: False))
+    from . import control
+    out = control.visible(out).strip()
+    return tr.keep_foreign(out, "eng_Latn", L.nllb) if pivot else out
+
+
+def _picture(text: str) -> str:
+    import base64
+    import io
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.new("RGB", (900, 300), "white")
+    try:
+        font = ImageFont.load_default(size=56)
+    except TypeError:
+        font = ImageFont.load_default()
+    ImageDraw.Draw(img).text((40, 110), text, fill="black", font=font)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _languages(ctx) -> None:
+    from . import i18n
+    from .translate import Translator
+    from .tts import TTS
+    ctx["tr"] = Translator(ctx["hw"].threads, lambda *a: None)
+    tts = TTS(lambda *a: None)
+
+    @step("translator: English <-> Hindi, Tamil, Swahili, Ukrainian")
+    def _():
+        tr, got = ctx["tr"], []
+        for code in ("hi", "ta", "sw", "uk"):
+            L = i18n.LANGS[code]
+            there = tr("Where is the start button on my computer?", "eng_Latn", L.nllb)
+            back = tr(there, L.nllb, "eng_Latn")
+            check(in_lang(code, there), f"{code}: {there!r}")
+            check(re.search(r"start|button|computer", back, re.I), f"{code} back to English: {back!r}")
+            got.append(f"{code}:{there[:20]}")
+        return " ".join(got)
+
+    @step("buttons translated (Hindi)")
+    def _():
+        i18n.set_lang("hi")
+        i18n.translate_ui(ctx["tr"])
+        send = i18n.t("Send")
+        i18n.set_lang("en")
+        check(in_lang("hi", send), f"Send -> {send!r}")
+        return send
+
+    for code in SAY:
+        @step(f"voice + hearing: {i18n.LANGS[code].english}")
+        def _(code=code):
+            import numpy as np
+            from .stt import STT
+            eng = tts._engine(code)
+            check(eng.name != "os" and hasattr(eng, "synth"), f"no natural voice ({type(eng).__name__})")
+            samples, rate = eng.synth(SAY[code], code)
+            x = np.asarray(samples, np.float32)
+            x16 = np.interp(np.arange(0, len(x), rate / 16000), np.arange(len(x)), x).astype(np.float32)
+            stt = STT(ctx["hw"], lambda *a: None)
+            stt.lang, stt.text = i18n.LANGS[code].whisper, ""
+            heard = stt._transcribe(x16)
+            check(in_lang(code, heard), f"heard {heard!r}")
+            return f"{eng.name}: {heard!r}"
+
+    for code in ASK:
+        @step(f"AI answers in {i18n.LANGS[code].english}" + ("" if i18n.native(code) else " (via translator)"))
+        def _(code=code):
+            i18n.set_lang(code)
+            try:
+                out = _answer(ctx, ASK[code])
+            finally:
+                i18n.set_lang("en")
+            check(in_lang(code, out), f"answered {out!r}")
+            return repr(out[:50])
+
+    pic = _picture("WELCOME TO THE LIBRARY")
+
+    @step("screen: English text -> Spanish")
+    def _():
+        i18n.set_lang("es")
+        try:
+            out = _answer(ctx, "Traduce al español el texto de esta imagen.", pic)
+        finally:
+            i18n.set_lang("en")
+        check(re.search(r"bienvenid|biblioteca", out, re.I), f"said {out!r}")
+        return repr(out[:60])
+
+    @step("screen: English text -> Hindi (via translator)")
+    def _():
+        i18n.set_lang("hi")
+        try:
+            out = _answer(ctx, "इस तस्वीर में लिखे शब्दों का हिंदी में अनुवाद करें।", pic)
+        finally:
+            i18n.set_lang("en")
+        check(in_lang("hi", out) and re.search("पुस्तकालय|लाइब्रेरी|स्वागत", out), f"said {out!r}")
+        return repr(out[:60])
+
+    @step("switch language mid-chat: typed message's language is recognised")
+    def _():
+        i18n.set_lang("en")
+        for text, want in (("hola, ¿cómo estás? ¿qué es un teclado?", "es"), ("键盘是什么", "zh"),
+                           ("Привіт, як справи", "uk"), ("Bonjour, comment ça va? je suis perdu", "fr")):
+            check(i18n.guess(text) == want, f"{text!r} -> {i18n.guess(text)}")
+
+    @step("speak Spanish while set to English: hear it, answer + voice in Spanish")
+    def _():
+        import numpy as np
+        from .stt import STT
+        i18n.set_lang("en")
+        samples, rate = tts._engine("es").synth("Hola, ¿me puedes decir qué es un navegador de internet?", "es")
+        x = np.asarray(samples, np.float32)
+        x16 = np.interp(np.arange(0, len(x), rate / 16000), np.arange(len(x)), x).astype(np.float32)
+        stt = STT(ctx["hw"], lambda *a: None)
+        stt.lang, stt.text, stt.detected = "en", "", None
+        heard = stt._transcribe(x16)
+        spoken = i18n.from_whisper(stt.detected)
+        check(spoken == "es" and in_lang("es", heard), f"detected {stt.detected}, heard {heard!r}")
+        out = "".join(ctx["llm"].chat([], heard, None, lambda: False, None, spoken))
+        check(in_lang("es", out), f"answered {out!r}")
+        check(tts._engine(spoken).name != "os", "Spanish voice")
+        return repr(out[:50])
+
+    @step("web answer cites its sources [n]")
+    def _():
+        from . import search
+        src = [search.Source("Weather in London", "https://www.bbc.com/weather/london", "Rain expected tomorrow in London, 12C.")]
+        ctx_text = search.as_context("rain tomorrow London", src)
+        out = "".join(ctx["llm"].chat([], "Will it rain tomorrow in London?", None, lambda: False, ctx_text))
+        check("[1]" in out, f"said {out!r}")
+        return repr(out[:60])
+
+    @step("ask in English, answer in Japanese")
+    def _():
+        out = _answer(ctx, "Translate 'good morning' into Japanese. Reply with only the Japanese.")
+        check(re.search(SCRIPT["ja"], out), f"said {out!r}")
+        return repr(out[:40])
+
+    @step("ask in Hindi for a Japanese translation (translator keeps it)")
+    def _():
+        i18n.set_lang("hi")
+        try:
+            out = _answer(ctx, "'सुप्रभात' का जापानी में अनुवाद करें।")
+        finally:
+            i18n.set_lang("en")
+        check(re.search(r"[\u3040-\u30ff]|おはよう", out), f"said {out!r}")
+        return repr(out[:40])

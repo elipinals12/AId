@@ -34,6 +34,7 @@ def _real(piece: str) -> bool:
 class STT:
     def __init__(self, hw: Hardware, status: Callable, deaf: Callable[[], bool] = lambda: False):
         self.hw, self.status, self.deaf = hw, status, deaf  # deaf(): AId is speaking, ignore the mic
+        self.detected = None
         self.model = None
         self.stream = None
         self.load_lock = threading.Lock()
@@ -54,10 +55,22 @@ class STT:
                 list(self.model.transcribe(np.zeros(RATE, np.float32), language="en")[0])  # warm up kernels
             return self.model
 
+    def _detect(self, audio: np.ndarray) -> None:
+        """First long-enough chunk: which language are they speaking? Switch only when Whisper is sure."""
+        if self.detected is not None or len(audio) < RATE * 1.5:
+            return
+        try:
+            lang, prob, _all = self._load().detect_language(audio)
+        except Exception:
+            self.detected = self.lang
+            return
+        self.detected = lang if prob >= 0.75 else self.lang
+
     def _transcribe(self, audio: np.ndarray) -> str:
+        self._detect(audio)
         segments, _info = self._load().transcribe(
             audio,
-            language=self.lang,
+            language=self.detected or self.lang,
             beam_size=1,
             condition_on_previous_text=False,
             without_timestamps=True,
@@ -73,6 +86,7 @@ class STT:
 
         self.on_text = on_text or (lambda _t: None)
         self.lang, self.text = i18n.cur().whisper, ""
+        self.detected = None  # language they actually speak (any of Whisper's 99), found on the first words
         self.chunk: list = []
         self.quiet, self.voiced = 0, False
         self.noise = 0.004

@@ -103,12 +103,13 @@ def system_prompt() -> str:
     if not web:
         net += "\n- You cannot use the internet, so you don't know news, weather or prices."
     if i18n.native():
-        lang_rule = f"- The user speaks {lang}. Always reply in {lang}."
+        lang_rule = f"- The user speaks {lang}. Reply in {lang}, or in the language they use in their message."
     else:  # translated both ways
         yes = "Yes, do it"
         lang_rule = (f"- The user speaks {lang}. A translator turns their words into English for you and your reply "
                      f"into {lang}. Reply in short, simple English sentences, no idioms. Inside [TYPE: ...] keep the "
-                     f"exact words the user gave (it is typed as-is, not translated).")
+                     f"exact words the user gave (it is typed as-is, not translated). When they want something in another "
+                     f"language (a translation, a word, a name), write that part in double quotes so it stays as is.")
     return f"""You are AId, a friendly helper app on the user's {OS_NAME} computer. The user is not technical; many are older or new to computers.
 
 About you:
@@ -146,12 +147,13 @@ STOP = ["\nUser:", "\nAId:"]  # small models sometimes keep writing the example 
 IMAGE_RESERVE = 1500  # tokens a screenshot takes (1280 px max side)
 
 
-def lang_hint() -> str:
-    if not i18n.native():
+def lang_hint(code: str = None) -> str:
+    code = code or i18n.lang()
+    if not i18n.native(code):
         return "\n(Reply in English.)"  # it gets translated; without this it may pick a neighbour language
-    if i18n.lang() == "en":
-        return ""
-    return HINT.get(i18n.lang(), f"\n(Reply in {i18n.english_name()}.)")
+    if code == "en":
+        return "\n(Reply in English.)" if i18n.lang() != "en" else ""
+    return HINT.get(code, f"\n(Reply in {i18n.english_name(code)}.)")
 
 
 class LLM:
@@ -313,15 +315,18 @@ class LLM:
         return prompt
 
     def chat(self, history: list[dict], user_text: str, image_uri: Optional[str],
-             cancelled: Callable[[], bool], found: Optional[str] = None) -> Iterator[str]:
-        """found: web search results for this question (goes after the question, so the cached prefix holds)."""
+             cancelled: Callable[[], bool], found: Optional[str] = None, lang: Optional[str] = None) -> Iterator[str]:
+        """found: web search results for this question (goes after the question, so the cached prefix holds).
+        lang: language of this message, when they switched to another one than the chosen language."""
+        self.reply_lang = lang
         if web and not found:  # small models forget the rule from the top of the prompt
             user_text += ("\n(Only if you truly can't answer without today's facts, like news, weather, prices, scores or "
                           "who holds a job now, reply ONLY with [SEARCH: your search words]. Computer help, how-to, "
                           "explanations and chat: just answer, never search.)")
         if found:
             user_text += (f"\n\n{found}\n\n(Answer my question above from these search results, in plain words. "
-                          f"Say which website it came from. Don't search again. If the results don't answer it, say so.)")
+                          f"After each fact put the number of its source, like [1]. Don't search again. If the results don't "
+                          f"answer it, say so.)")
         extra = len(self._tok(user_text)) + 50 if found else 0  # search results are big: make room
         with self.mutex:
             self.cancelled = cancelled
@@ -338,12 +343,13 @@ class LLM:
             messages = [{"role": "system", "content": system_prompt()}, *self._fit_history(history, True, extra),
                         {"role": "user", "content": [
                             {"type": "image_url", "image_url": {"url": image_uri}},
-                            {"type": "text", "text": user_text + lang_hint()}]}]
+                            {"type": "text", "text": user_text + lang_hint(self.reply_lang)}]}]
             stream = self.llm.create_chat_completion(messages=messages, stream=True, temperature=0.3,
                                                      max_tokens=REPLY_RESERVE, stop=STOP)
             pick = lambda c: c["choices"][0]["delta"].get("content")
         else:  # plain text: cached prefix, fast
-            prompt = self._prompt(history, extra) + f"<|im_start|>user\n{user_text}{lang_hint()}<|im_end|>\n<|im_start|>assistant\n"
+            prompt = (self._prompt(history, extra)
+                      + f"<|im_start|>user\n{user_text}{lang_hint(self.reply_lang)}<|im_end|>\n<|im_start|>assistant\n")
             stream = self.llm.create_completion(prompt, stream=True, temperature=0.3,
                                                 max_tokens=REPLY_RESERVE, stop=["<|im_end|>", "<|im_start|>", *STOP])
             pick = lambda c: c["choices"][0].get("text")
