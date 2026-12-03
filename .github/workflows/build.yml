@@ -150,3 +150,54 @@ jobs:
           files: |
             install.sh
             install.ps1
+
+  # the exact packaged builds, self-tested on older / other systems than they were built on
+  compat-desktop:
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022   # Windows 10 generation
+            artifact: windows-latest
+          - os: macos-14       # older macOS, Apple Silicon
+            artifact: macos-15
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: "${{ matrix.artifact }}", path: app}
+      - name: Self-test (mac)
+        if: runner.os == 'macOS'
+        env: {AID_SELFTEST: "1", AID_NO_INSTALL: "1", AID_NO_UPDATE: "1"}
+        run: |
+          cd app && ditto -x -k AId-macos.zip . && cd ..
+          code=0; app/AId.app/Contents/MacOS/AId > /dev/null 2>&1 || code=$?
+          cat ~/Library/Application\ Support/AId/selftest.log || cat ~/Library/Application\ Support/AId/crash.log; exit $code
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env: {AID_SELFTEST: "1", AID_NO_INSTALL: "1", AID_NO_UPDATE: "1"}
+        run: |
+          $p = Start-Process app/AId.exe -Wait -PassThru
+          Get-Content "$env:LOCALAPPDATA/AId/selftest.log" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA/AId/crash.log" -ErrorAction SilentlyContinue; exit 1 }
+
+  compat-linux:
+    needs: [linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:20.04", "ubuntu:24.04", "debian:12", "fedora:41"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: linux, path: app}
+      - name: Self-test
+        env: {AID_SELFTEST: "1", AID_NO_INSTALL: "1", AID_NO_UPDATE: "1", DEBIAN_FRONTEND: noninteractive}
+        run: |
+          if command -v apt-get >/dev/null; then apt-get update >/dev/null && apt-get install -y xvfb xauth ca-certificates >/dev/null
+          else dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth which >/dev/null; fi
+          cd app && tar xzf AId-linux.tar.gz && cd ..
+          code=0; xvfb-run -a app/AId > /dev/null 2>&1 || code=$?
+          cat ~/.config/AId/selftest.log || cat ~/.config/AId/crash.log; exit $code
