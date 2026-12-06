@@ -13,7 +13,7 @@ import re
 import threading
 from typing import Callable, Iterator, Optional
 
-from . import i18n
+from . import control, i18n
 from .download import fetch
 from .i18n import t
 from .hardware import Hardware
@@ -31,10 +31,9 @@ AId: Copying it now.
 User: please type my name, Rosa Garcia
 AId: Typing your name where your cursor is.
 [TYPE: Rosa Garcia]
-User: open the terminal and run abc123
-AId: Opening the terminal and running abc123.
-{terminal}[TYPE: abc123]
-[KEYS: enter]
+User: run abc123
+AId: This runs the command abc123 for you.
+[RUN: abc123]
 User: hi, I'm Tom
 AId: Hi Tom! How can I help you today?
 User: what is a browser?
@@ -47,10 +46,9 @@ AId: Lo copio ahora.
 User: escribe mi nombre, por favor: Rosa García
 AId: Escribo tu nombre donde está el cursor.
 [TYPE: Rosa García]
-User: abre la terminal y ejecuta abc123
-AId: Abro la terminal y ejecuto abc123.
-{terminal}[TYPE: abc123]
-[KEYS: enter]
+User: ejecuta abc123
+AId: Esto ejecuta el comando abc123 por ti.
+[RUN: abc123]
 User: hola, me llamo Tomás
 AId: ¡Hola, Tomás! ¿En qué te puedo ayudar?
 User: ¿qué es un navegador?
@@ -63,10 +61,9 @@ AId: Je le copie maintenant.
 User: écris mon nom s'il te plaît : Rose Dupont
 AId: J'écris votre nom là où est le curseur.
 [TYPE: Rose Dupont]
-User: ouvre le terminal et exécute abc123
-AId: J'ouvre le terminal et j'exécute abc123.
-{terminal}[TYPE: abc123]
-[KEYS: enter]
+User: exécute abc123
+AId: Cela exécute la commande abc123 pour vous.
+[RUN: abc123]
 User: bonjour, je m'appelle Thomas
 AId: Bonjour Thomas ! Comment puis-je vous aider ?
 User: c'est quoi un navigateur ?
@@ -82,10 +79,6 @@ LOOK_EXAMPLE = {  # looking is slow: always say so first
     "es": "\nUser: ¿qué significa este error?\nAId: Voy a mirar tu pantalla. Tarda un momento.\n[LOOK]",
     "fr": "\nUser: que veut dire cette erreur ?\nAId: Je regarde votre écran. Cela prend un moment.\n[LOOK]",
 }
-TERMINAL = {  # how to open a terminal with keys only, per OS (tags before typing the command)
-    "Windows": "[KEYS: win+r]\n[TYPE: cmd]\n[KEYS: enter]\n",
-    "Darwin": "[KEYS: command+space]\n[TYPE: Terminal]\n[KEYS: enter]\n",
-}.get(platform.system(), "[KEYS: ctrl+alt+t]\n")
 web = True  # set from the "Search the web" setting
 HINT = {"es": "\n(Responde en español.)", "fr": "\n(Réponds en français.)"}  # small models drift to English
 
@@ -101,6 +94,12 @@ def system_prompt() -> str:
     net += ("\n  [LOOK] takes a picture of their screen. Only when you must see it to help (an error, \"what do I "
             "click?\", \"what is this?\"). Not for general questions. Seeing the screen takes a while, so first tell "
             "them in one short sentence that you're looking and it takes a moment, then write [LOOK] on the next line.")
+    net += (f"\n  [RUN: command] runs a command in a hidden terminal ({control.SHELL}) and gives you its output. Use it "
+            "when they ask you to run a command or do something best done by command (check disk space, find a file, "
+            "install something). One command per tag; it can't answer questions it asks, so add flags like -y. First "
+            "say in one plain sentence what it will do and whether it changes anything; the app shows that to them "
+            "with the command and asks them every time before running it. Never use it to delete files or change system "
+            "settings unless they clearly asked for exactly that.")
     if not web:
         net += "\n- You cannot use the internet, so you don't know news, weather or prices."
     if i18n.native():
@@ -127,7 +126,7 @@ About you:
 - The first time, the app asks them once to allow it.
 
 Examples:
-{EXAMPLES[ex].format(yes=yes, terminal=TERMINAL, search=(SEARCH_EXAMPLE[ex] if web else "") + LOOK_EXAMPLE[ex])}
+{EXAMPLES[ex].format(yes=yes, search=(SEARCH_EXAMPLE[ex] if web else "") + LOOK_EXAMPLE[ex])}
 
 Rules:
 {lang_rule}
@@ -135,7 +134,7 @@ Rules:
 - Use [KEYS]/[TYPE] only when they ask you to do it for them. If they ask how, just explain.
 - Never add a tag to greetings, small talk, thanks, facts or general questions.
 - Say what you are doing ("Opening..."), never that it's already done.
-- Don't suggest the terminal, commands or code on your own; if they ask for it, do it. Never ask for passwords or bank details.
+- Don't suggest the terminal, commands or code on your own; if they ask for it, use [RUN: ...] (never open a terminal window). Never ask for passwords or bank details.
 - If unsure, say so and ask one simple question.
 
 Today is {datetime.date.today().strftime("%A %d %B %Y")}.
@@ -341,19 +340,23 @@ class LLM:
         return (words if 2 <= len(words) <= 120 else hint or question), place
 
     def chat(self, history: list[dict], user_text: str, image_uri: Optional[str],
-             cancelled: Callable[[], bool], found: Optional[str] = None, lang: Optional[str] = None) -> Iterator[str]:
+             cancelled: Callable[[], bool], found: Optional[str] = None, lang: Optional[str] = None,
+             ran: Optional[str] = None) -> Iterator[str]:
         """found: web search results for this question (goes after the question, so the cached prefix holds).
         lang: language of this message, when they switched to another one than the chosen language."""
         self.reply_lang = lang
-        if web and not found:  # small models forget the rule from the top of the prompt
+        if web and not found and not ran:  # small models forget the rule from the top of the prompt
             user_text += ("\n(Only if you truly can't answer without today's facts, like news, weather, prices, scores or "
                           "who holds a job now, reply ONLY with [SEARCH: your search words]. Computer help, how-to, "
                           "explanations and chat: just answer, never search.)")
+        if ran:
+            user_text += (f"\n\n{ran}\n\n(Tell me in plain words what happened, from this output. Only use [RUN: ...] again "
+                          f"if another command is truly needed to finish what I asked.)")
         if found:
             user_text += (f"\n\n{found}\n\n(Answer my question above from these search results, in plain words. "
                           f"After each fact put the number of its source, like [1]. Don't search again. If the results don't "
                           f"answer it, say so.)")
-        extra = len(self._tok(user_text)) + 50 if found else 0  # search results are big: make room
+        extra = len(self._tok(user_text)) + 50 if found or ran else 0  # search results are big: make room
         with self.mutex:
             self.cancelled = cancelled
             try:

@@ -4,16 +4,23 @@ The model writes action tags in its reply, run in order. The first time the user
 ("yes" said or pressed); after that they just happen.
     [TYPE: hello there]     types the text
     [KEYS: ctrl+c]          presses a shortcut (keys joined with +)
+    [RUN: command]          runs a shell command in the background (no terminal window); asked EVERY time
 """
+import os
 import platform
 import re
+import shutil
+import subprocess
+import threading
+import time
 from dataclasses import dataclass
 
 from .i18n import t
 
 MAC = platform.system() == "Darwin"
-TAG = re.compile(r"\[(TYPE|KEYS|SEARCH|LOOK)(?::\s*(.*?))?\]", re.S)  # SEARCH/LOOK: tools run by the app, never shown
-PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?|S(E(A(R(C(H)?)?)?)?)?|L(O(O(K)?)?)?)?(:[^\]]*)?$")  # tag still being written
+TAG = re.compile(r"\[RUN:[^\n]*(?:\]|$)|\[(TYPE|KEYS|SEARCH|LOOK)(?::\s*(.*?))?\]", re.S)  # tools (SEARCH/LOOK/RUN) never shown; RUN runs to the line's last ]
+RUN_TAG = re.compile(r"\[RUN:[ \t]*(.+)\][ \t]*(?:\n|$)")  # finished: whole line written (commands may hold ] themselves)
+PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?|S(E(A(R(C(H)?)?)?)?)?|L(O(O(K)?)?)?|R(U(N)?)?)?(:[^\n]*)?$")  # tag still being written
 
 KEY_ALIASES = {
     "control": "ctrl", "cmd": "command", "win": "win", "windows": "win", "super": "win",
@@ -130,3 +137,52 @@ def run(action: Action) -> None:
         type_text(action.value)
     else:
         pyautogui.hotkey(*action.value, interval=0.05)
+
+
+# ---------- terminal commands: run hidden in the background, output goes back to the AI ----------
+WIN = platform.system() == "Windows"
+SHELL = "Windows Command Prompt (cmd)" if WIN else ("zsh/bash" if MAC else "bash")
+RUN_TIMEOUT = 120   # seconds before a command is stopped
+OUT_CHARS = 3000    # output kept for the AI
+
+
+def run_command(cmd: str, cancelled=lambda: False) -> tuple[int, str]:
+    """-> (exit code, output). No window, no stdin (a command waiting for input just times out).
+    Stop / timeout kill it. Starts in the home folder."""
+    kw = {"creationflags": 0x08000000} if WIN else {"start_new_session": True,  # CREATE_NO_WINDOW / own group
+                                                    "executable": shutil.which("bash") or "/bin/sh"}
+    p = subprocess.Popen(cmd, shell=True, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    chunks = []
+    reader = threading.Thread(target=lambda: chunks.append(p.stdout.read()), daemon=True)
+    reader.start()
+    end = time.monotonic() + RUN_TIMEOUT
+    note = ""
+    while p.poll() is None:
+        if cancelled() or time.monotonic() > end:
+            note = "\n(stopped)" if cancelled() else f"\n(stopped after {RUN_TIMEOUT} seconds)"
+            _kill(p)
+            break
+        time.sleep(0.1)
+    reader.join(2)
+    raw = b"".join(c for c in chunks if c)
+    out = raw.decode("utf-8", "replace")
+    if WIN and "\ufffd" in out:  # cmd prints in the console code page
+        import locale
+        out = raw.decode(locale.getpreferredencoding(False), "replace")
+    out = out.strip()
+    if len(out) > OUT_CHARS:
+        out = out[:OUT_CHARS // 3] + "\n...\n" + out[-OUT_CHARS * 2 // 3:]
+    return (p.returncode if p.returncode is not None else -1), (out + note).strip()
+
+
+def _kill(p) -> None:
+    try:
+        if WIN:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True,
+                           creationflags=0x08000000)
+        else:
+            import signal
+            os.killpg(p.pid, signal.SIGKILL)
+    except Exception:
+        p.kill()

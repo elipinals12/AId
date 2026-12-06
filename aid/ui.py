@@ -1025,6 +1025,7 @@ class App:
             speak = self.cfg["speak"]
             web = self.cfg["web"]
             found, sites = None, []
+            ran, ran_log = None, []  # output of the last command for the AI; every command run, kept in the chat
             if web and search.wants(asked_en) and not self.cancel:  # clearly about something current: don't wait
                 found, sites = self._search(asked_en, rec, asked_en)
             looked = bool(uri)
@@ -1035,17 +1036,20 @@ class App:
                 if got:
                     shot, uri = got[0], got[1]
                     self._show_look(got[0], notes)
-            for _round in range(3):
+            for _round in range(5):
                 if self.cancel:
                     break  # answer, or use a tool (search / look) and answer again
                 if speak:
                     self.tts.begin(lang)  # voice starts on the first finished sentence, in the answer's language
                 reply, spoken, done_en, done_out, tool = "", 0, 0, "", None
                 for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel, found,
-                                         None if pivot else lang):
+                                         None if pivot else lang, ran):
                     if not reply:
                         status(t("Answering..."), BUSY)
                     reply += tok
+                    if (r := control.RUN_TAG.search(reply)) and r.group(0).endswith("\n") and len(ran_log) < 4:
+                        tool = ("run", r)  # whole line written: a command may hold ] itself
+                        break
                     if (m := control.TAG.search(reply)) and m.group(1) in ("SEARCH", "LOOK") \
                             and len(control.visible(reply[:m.start()])) < 90:  # a tool, not a tag after a full answer
                         if m.group(1) == "SEARCH" and web and found is None:
@@ -1067,6 +1071,8 @@ class App:
                         self.tts.feed(shown[spoken:])
                         spoken = len(shown)
                     self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
+                if tool is None and not self.cancel and len(ran_log) < 4 and (r := control.RUN_TAG.search(reply)):
+                    tool = ("run", r)  # the reply ended right after the command
                 if tool is None and not self.cancel:  # said it needs a tool instead of using it
                     said_en = control.visible(reply)
                     if web and found is None and search.OFFERED.search(said_en):
@@ -1075,12 +1081,21 @@ class App:
                         tool = ("look", None)
                 if tool is None or self.cancel:
                     break
-                if tool[0] == "look" and speak:
+                if tool[0] in ("look", "run") and speak:
                     self.tts.end()  # let it finish "I'm looking, this takes a moment"
                 else:
                     self.tts.stop()  # drop anything said before the tool; answer again with what it got
                 if tool[0] == "search":
                     found, sites = self._search(tool[1], rec, asked_en)
+                elif tool[0] == "run":
+                    cmd = tool[1].group(1).strip()
+                    said = control.visible(reply[:tool[1].start()])
+                    if pivot and said:
+                        said = from_en(said)
+                    ran = self._run_command(cmd, said, ran_log)
+                    if ran is None:  # they said no (or Stop): keep what it said, run nothing
+                        reply = reply[:tool[1].start()]
+                        break
                 else:
                     looked = True
                     status(t("Looking at your screen... this takes a moment"), BUSY)
@@ -1116,7 +1131,8 @@ class App:
                 rec.add("user", text, said, user_shot)  # the AI gets text only; the picture stays on screen
                 for n in notes:
                     rec.add("note", n[0], "", n[1])
-                rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) in ("SEARCH", "LOOK") else m.group(0), reply))
+                rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) in ("SEARCH", "LOOK", None) else m.group(0), reply)
+                        + "".join(f"\n({x})" for x in ran_log))
                 if links:
                     rec.messages[-1]["links"] = [list(x) for x in links]
                 rec.save()
@@ -1244,10 +1260,10 @@ class App:
             self.ui(self._auto_listen)
 
     # ---------- consent: asked once ("yes" said or pressed), remembered, then the AI just does it ----------
-    def _ask_yes(self, text: str, done):
+    def _ask_yes(self, text: str, done, before=None):
         """Card with Yes / No, also answered by saying (or typing) yes or no. done(yes, msg_label)."""
         row = ctk.CTkFrame(self.chat, fg_color="transparent")
-        row.pack(fill="x", pady=5, padx=4)
+        row.pack(fill="x", pady=5, padx=4, **({"before": before} if before is not None else {}))
         card = ctk.CTkFrame(row, fg_color=FIELD, corner_radius=14, border_width=2, border_color=AI_BUBBLE)
         card.pack(side="left", fill="x", expand=True, padx=(0, 40))
         msg = ctk.CTkLabel(card, text=text, font=self.f_body, text_color=TEXT, justify="left", anchor="w")
@@ -1321,6 +1337,48 @@ class App:
         if not ev.is_set():
             self.ui(lambda: self.pending_yes and self.pending_yes(False))
         return box.get("yes", False)
+
+    def _run_command(self, cmd: str, said: str, ran_log: list):
+        """The AI wants to run a command: show what it will do + the command, ask EVERY time (yes said or pressed),
+        then run it hidden in the background. From a background thread. -> output for the AI, or None if not run."""
+        ev, box = threading.Event(), {}
+        what = said.strip() or t("Run a command on your computer.")
+        q = t("Should I run this? Say or press Yes.")
+
+        def done(yes, msg):
+            box["yes"], box["msg"] = yes, msg
+            msg.configure(text=f"{what}\n\n$ {cmd}\n\n" + (t("Running...") if yes else t("Okay, I won't run it.")))
+            ev.set()
+
+        def show():
+            before = self.ai_label.master if self.ai_label and self.ai_label.winfo_exists() else None
+            self._ask_yes(f"{t('I want to run a command:')}\n{what}\n\n$ {cmd}\n\n{q}", done, before)
+            self.set_status(q)
+            if self.cfg["speak"]:
+                self.tts.speak(q)
+            self._auto_listen(force=True)
+        self.ui(show)
+        ev.wait(300)
+        if not ev.is_set():
+            self.ui(lambda: self.pending_yes and self.pending_yes(False))
+            ev.wait(2)
+        if not box.get("yes") or self.cancel:
+            ran_log.append(f"I did not allow running: {cmd}")
+            return None
+        if self.recording and not self._talking():
+            self.ui(self._stop_listening)
+        self.set_status(t("Running the command..."), BUSY)
+        try:
+            code, out = control.run_command(cmd, lambda: self.cancel)
+        except Exception as e:
+            code, out = -1, f"Couldn't start it: {e}"
+        preview = out if len(out) <= 600 else out[:600] + "\n..."
+        result = (t("Done \u2713") if code == 0 else t("Finished with error code {n}", n=code)) + \
+            (f"\n{preview}" if preview else "")
+        msg = box["msg"]
+        self.ui(lambda: msg.winfo_exists() and msg.configure(text=f"{what}\n\n$ {cmd}\n\n{result}"))
+        ran_log.append(f"Ran `{cmd}`, exit code {code}. Output: {out[:500] or '(none)'}")
+        return f"I allowed it. The command `{cmd}` finished with exit code {code}. Its output:\n{out or '(no output)'}"
 
     def _keep_note(self, rec, text: str):
         if rec is not None:
