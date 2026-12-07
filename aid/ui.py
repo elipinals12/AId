@@ -10,7 +10,7 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from . import chats, control, hardware, i18n, install, llm, search, tts, update
+from . import chats, control, hardware, i18n, install, llm, pipeline, search, tts, update
 from .i18n import t
 from .paths import asset
 from .llm import LLM
@@ -34,6 +34,9 @@ PURPLE, PURPLE_HI = "#5e4890", "#6d56a4"    # Talk, switches
 RED, RED_HI = "#8e3a4f", "#a3455c"
 BLUE, BLUE_HI = "#34508c", "#3e5ea2"
 GREY, GREY_HI = "#2d2a3d", "#3a3650"
+CODE_BG = "#100f16"  # code boxes
+MONO = {"Windows": "Consolas", "Darwin": "Menlo"}.get(platform.system(), "DejaVu Sans Mono")
+FAINT = "#77718c"   # the small "under the hood" line
 LINK = "#8fb4ff"     # clickable source links
 BORDER = "#4b4664"  # thin edge on every button
 RADIUS = 8  # slightly rounded
@@ -177,6 +180,7 @@ class App:
         self.settings_win = None
         self.bubbles: list = []
         self.ai_label = None
+        self.ai_extra: list = []  # (is_code, row, label): code boxes and text after them, under the AI's bubble
         self.prewarm_job = None
         self.bg = None      # (text, fraction) of background downloads, shown when idle
         self.load_gen = 0   # bumps on every reload; stale background swaps are dropped
@@ -185,6 +189,8 @@ class App:
         self.f_big = ctk.CTkFont(family="Helvetica", weight="bold")
         self.f_small = ctk.CTkFont(family="Helvetica")
         self.f_link = ctk.CTkFont(family="Helvetica", underline=True)
+        self.f_code = ctk.CTkFont(family=MONO)
+        self.f_tiny = ctk.CTkFont(family="Helvetica")
         self._build()
         self.apply_text_size()
         self.render_chat()
@@ -235,6 +241,8 @@ class App:
         self.status.pack(fill="x", padx=pad + 2, pady=(6, 0))
         self.status.bind("<Button-1>", lambda _e: self.load_failed and self.reload_model())
         self.status.bind("<Configure>", lambda e: self.root.after_idle(self._wrap_status))
+        # for the curious: where the question is on the assembly line (Router › Googler › Talker › Checker)
+        self.trace = ctk.CTkLabel(r, text="", font=self.f_tiny, text_color=FAINT, anchor="w", justify="left")
         self.bar = ctk.CTkProgressBar(r, height=6, corner_radius=3, fg_color=FIELD, progress_color=BLUE)
         self.bar_shown = False
 
@@ -321,14 +329,19 @@ class App:
         """Show self.chat_rec from the start (welcome if empty)."""
         for w in self.chat.winfo_children():
             w.destroy()
-        self.bubbles, self.ai_label = [], None
+        self.bubbles, self.ai_label, self.ai_extra = [], None, []
         if not self.chat_rec.messages:
             self.welcome()
         for m in self.chat_rec.messages:
             if m["role"] == "note":
                 self.note(m["text"], m.get("image"))
+            elif m["role"] == "user":
+                self.bubble(m["text"], True, m.get("image"))
             else:
-                self.bubble(m["text"], m["role"] == "user", m.get("image"))
+                self.ai_label, self.ai_extra = self.bubble("", False, m.get("image")), []
+                self.stream_to_ai(m["text"])
+                self.ai_label = None
+            if m["role"] != "note":
                 if m.get("links"):
                     self.links_row(m["links"])
 
@@ -433,6 +446,16 @@ class App:
 
     def _wrap_status(self):
         self.status._label.configure(wraplength=max(80, self.top.winfo_width() - 10))
+        self.trace._label.configure(wraplength=max(80, self.top.winfo_width() - 10))
+
+    def set_trace(self, text: str):
+        def show():
+            self.trace.configure(text=text)
+            if text and not self.trace.winfo_ismapped():
+                self.trace.pack(fill="x", padx=14, pady=(0, 0), after=self.status)
+            elif not text and self.trace.winfo_ismapped():
+                self.trace.pack_forget()
+        self.ui(show)
 
     def scroll_down(self):
         def go():
@@ -443,9 +466,56 @@ class App:
         self.root.after(30, go)
 
     def stream_to_ai(self, text: str):
-        if self.ai_label:
-            self.ai_label.configure(text=text)
-            self.scroll_down()
+        """The AI's answer: words in its bubble, code in boxes below (with more words after them if any)."""
+        if not self.ai_label:
+            return
+        segs = control.segments(text)
+        rest = segs[1:] if not segs[0][0] else segs
+        self.ai_label.configure(text=segs[0][1].strip() if not segs[0][0] else "")
+        old = self.ai_extra
+        for i, (code, v) in enumerate(rest):
+            v = v.strip("\n").rstrip() if code else v.strip()
+            if i < len(old) and old[i][0] == code:
+                old[i][2].configure(text=v)
+                continue
+            self._drop_extra(i)
+            if code:
+                old.append(self.code_box(v))
+            else:
+                lab = self.bubble(v, False)
+                old.append((False, lab.master, lab))
+        self._drop_extra(len(rest))
+        self.scroll_down()
+
+    def _drop_extra(self, keep: int):
+        for _code, row, lab in self.ai_extra[keep:]:
+            if lab in self.bubbles:
+                self.bubbles.remove(lab)
+            row.destroy()
+        del self.ai_extra[keep:]
+
+    def code_box(self, code: str):
+        """Code the AI wrote: monospace box with a Copy button. Never read aloud."""
+        row = ctk.CTkFrame(self.chat, fg_color="transparent")
+        row.pack(fill="x", pady=(0, 5), padx=4)
+        box = ctk.CTkFrame(row, fg_color=CODE_BG, corner_radius=10, border_width=1, border_color=BORDER)
+        box.pack(side="left", fill="x", expand=True, padx=(8, 40))
+        top = ctk.CTkFrame(box, fg_color="transparent")
+        top.pack(fill="x", padx=10, pady=(6, 0))
+        ctk.CTkLabel(top, text=t("Code"), font=self.f_small, text_color=MUTED).pack(side="left")
+        lab = ctk.CTkLabel(box, text=code, font=self.f_code, text_color=TEXT, justify="left", anchor="w")
+        lab.pack(fill="x", padx=12, pady=(2, 10))
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(lab.cget("text"))
+            b.configure(text=t("Copied!"))
+            self.root.after(1500, lambda: b.winfo_exists() and b.configure(text=t("Copy")))
+        b = self.btn(top, t("Copy"), copy, font=self.f_small, width=60)
+        b.pack(side="right")
+        self.bubbles.append(lab)
+        self._rewrap(lab)
+        return True, row, lab
 
     def _select_all_input(self, _e=None):
         """Ctrl+A in the box: select everything typed (Tk's default jumps to the line start)."""
@@ -461,7 +531,7 @@ class App:
         lines = []
         for m in self.chat_rec.messages:
             who = t("You") if m["role"] == "user" else "AId"
-            lines.append(m["text"] if m["role"] == "note" else f"{who}: {m['text']}")
+            lines.append(m["text"] if m["role"] == "note" else f"{who}: {control.markdown(m['text'])}")
         if not lines:
             return "break"
         self.root.clipboard_clear()
@@ -503,6 +573,8 @@ class App:
         self.f_big.configure(size=s + 3)
         self.f_small.configure(size=max(12, s - 2))
         self.f_link.configure(size=max(12, s - 2))
+        self.f_code.configure(size=max(11, s - 2))
+        self.f_tiny.configure(size=max(10, s - 4))
         self.entry_lines = 0  # force a re-measure with the new font
         self.root.after_idle(self._grow_entry)
         self.talk_btn.configure(height=int(s * 2.4))
@@ -707,10 +779,7 @@ class App:
                     llm = LLM(self.hw, choice, self.set_status)
                     llm.load()
                     self.llm = llm
-                    llm.prewarm([], "")  # system prompt: from the disk cache, read only if it changed
-                    llm.save_cache()
-                    if self.history:
-                        llm.prewarm(self.history, "")  # + chat so far, ready before typing
+                    self._warm(llm)
                     self.stt.warm()
                 except Exception as e:
                     self.load_failed = True
@@ -721,6 +790,16 @@ class App:
             self.run_bg(lambda: self._prefetch(gen))
         self.set_status(t("Getting ready..."), BUSY)
         self.run_bg(work)
+
+    def _warm(self, llm):
+        """Each role's rules: from disk, or read once now. Router + Talker (+ the chat so far) first; the rest
+        in the background so the first question doesn't wait for all of them."""
+        rules = pipeline.all_rules(self.cfg["web"])
+        first = {k: rules.pop(k) for k in ("router", "talker")}
+        llm.warm(first)
+        if self.chat_rec.messages:
+            pipeline.prewarm_chat(llm, list(self.chat_rec.messages))
+        self.run_bg(lambda: llm.warm(rules, lambda: self.llm is not llm))
 
     def schedule_prewarm(self):
         """While the user types, let the AI read along (debounced)."""
@@ -733,8 +812,8 @@ class App:
         text = self.entry.get("1.0", "end").strip() if text is None else text
         llm = self.llm
         if llm and text and not self.lock.locked() and i18n.native():
-            hist = list(self.history)
-            self.run_bg(lambda: llm.prewarm(hist, text))
+            msgs, web = list(self.chat_rec.messages), self.cfg["web"]
+            self.run_bg(lambda: pipeline.prewarm(llm, msgs, text, web))
 
     def warm_voice(self):
         self.tts.warm(self.idle_status)
@@ -780,10 +859,7 @@ class App:
                 llm = LLM(self.hw, self.cfg["model"], self.set_status)
                 llm.load()
                 self.llm = llm
-                llm.prewarm([], "")
-                llm.save_cache()
-                if self.history:
-                    llm.prewarm(self.history, "")
+                self._warm(llm)
             except Exception as e:
                 self.load_failed = True  # status click retries; without this AId sat with no model
                 self.set_status(t("Couldn't switch models ({e})", e=e) + " " + t("Click here to try again."))
@@ -914,7 +990,7 @@ class App:
         shot = self.attached[0] if self.attached else None
         self.bubble(text, mine=True, shot=shot)
         self.clear_attachment()
-        self.ai_label = self.bubble("...", mine=False)
+        self.ai_label, self.ai_extra = self.bubble("...", mine=False), []
         rec = self.chat_rec
         lang = lang or i18n.guess(text) or i18n.lang()
         self.run_bg(lambda: self._answer(text, uri, shot, rec, lang))
@@ -940,18 +1016,10 @@ class App:
         notes.append((text, path))
         self.ui(lambda: self.ai_label and self.note(text, path, before=self.ai_label.master))
 
-    def _search(self, query: str, rec=None, asked: str = ""):
-        """Search in the background while the user watches the sources go by. -> (text for the AI, [(n, site, url)])"""
+    def _search(self, query: str, place=None):
+        """The Googler's search, while the user watches the sources go by. -> [search.Source], None if stopped."""
         if self.cancel:
-            return None, []
-        place = None
-        if rec is not None and self.llm:  # let the AI work out the best search words from the whole chat
-            self.set_status(t("Working out what to search..."), BUSY)
-            query, place = self.llm.search_words(rec.history, asked or query, query if query != asked else "")
-            if place and not search.WEATHER.search(query + " " + (asked or "")):
-                place = None  # a town only matters for the weather
-            if self.cancel:
-                return None, []
+            return None
         self.set_status(t("Searching the web: {q}", q=query + (f" ({place})" if place else "")), BUSY)
         head = t("Searching the web...")
         self.ui(lambda: self.stream_to_ai(head))
@@ -962,9 +1030,8 @@ class App:
                 return
             if src.site not in sites:
                 sites.append(src.site)
-            if not self.cancel:
-                self.set_status(t("Reading {site}...", site=src.site), BUSY)
-            self.ui(lambda txt=head + "\n" + "\n".join("  • " + x for x in sites[-6:]): self.stream_to_ai(txt))
+            self.set_status(t("Reading {site}...", site=src.site), BUSY)
+            self.ui(lambda txt=head + "\n" + "\n".join("  \u2022 " + x for x in sites[-6:]): self.stream_to_ai(txt))
         box: dict = {}
 
         def run():
@@ -977,12 +1044,9 @@ class App:
         while th.is_alive() and not self.cancel:  # slow sites keep loading on their own; Stop doesn't wait
             th.join(0.1)
         if self.cancel:
-            return None, []
-        found = box.get("found") or []
-        if not found:
-            return ("(The web search found nothing; maybe there is no internet. Answer from what you know "
-                    "and say it may be out of date.)"), []
-        return search.as_context(query, found), [(i, s.site, s.url) for i, s in enumerate(found, 1)]
+            return None
+        self.ui(lambda: self.stream_to_ai("..."))
+        return box.get("found") or []
 
     def _look(self):
         """Screenshot for the AI's [LOOK]: hide, grab, come back. From a background thread."""
@@ -1011,130 +1075,108 @@ class App:
                 break
         return None if self.cancel else box.get("shot")
 
+    def _wait_voice(self):
+        while self.tts.speaking() and not self.cancel:  # let "Let me look..." finish first
+            time.sleep(0.1)
+
     def _answer(self, text: str, uri, shot, rec, lang: str = None):
+        """One question down the assembly line (pipeline.py). This side shows it, speaks it, and asks yes/no."""
         try:
-            status = lambda *a: self.cancel or self.set_status(*a)  # after Stop: say nothing more
-            user_shot, notes = shot, []  # notes: screenshots the AI took itself, shown + kept in the chat
-            status(t("Looking at your screen... this takes a moment") if uri else t("Thinking..."), BUSY)
+            status = lambda s, p=BUSY: self.cancel or self.set_status(s, p)  # after Stop: say nothing more
+            notes = []  # (text, picture) kept in the chat: screenshots the Eyes took, commands that ran
+            status(t("Thinking..."))
             lang = lang if lang in i18n.LANGS else i18n.lang()  # they may speak another language than the chosen one
             L = i18n.LANGS[lang]
             pivot = not i18n.native(lang)  # weak language for the AI: it works in English, we translate
-            to_en = lambda s: self.tr(s, L.nllb, "eng_Latn")
-            from_en = lambda s: self.tr.keep_foreign(s, "eng_Latn", L.nllb)  # quotes / other scripts stay
-            asked_en = to_en(text) if pivot else text
-            speak = self.cfg["speak"]
-            web = self.cfg["web"]
-            found, sites = None, []
-            ran, ran_log = None, []  # output of the last command for the AI; every command run, kept in the chat
-            if web and search.wants(asked_en) and not self.cancel:  # clearly about something current: don't wait
-                found, sites = self._search(asked_en, rec, asked_en)
-            looked = bool(uri)
-            if not looked and not self.cancel and control.ABOUT_SCREEN.search(text + " " + asked_en):  # look first
-                status(t("Looking at your screen... this takes a moment"), BUSY)
-                got = self._look()
-                looked = True
-                if got:
-                    shot, uri = got[0], got[1]
-                    self._show_look(got[0], notes)
-            for _round in range(5):
+            tr_en = lambda s: self.tr.keep_foreign(s, "eng_Latn", L.nllb) if s.strip() else ""
+            asked_en = self.tr(text, L.nllb, "eng_Latn") if pivot else text
+            speak, check = self.cfg["speak"], self.cfg["double_check"]
+            stream_voice = speak and not check  # a checked answer is read once it passes
+            live = {"en": 0, "out": "", "spoken": 0, "begun": False}
+
+            def draft(en: str):  # the Talker's words as they come in
                 if self.cancel:
-                    break  # answer, or use a tool (search / look) and answer again
-                if speak:
-                    self.tts.begin(lang)  # voice starts on the first finished sentence, in the answer's language
-                reply, spoken, done_en, done_out, tool = "", 0, 0, "", None
-                for tok in self.llm.chat(rec.history, asked_en, uri, lambda: self.cancel, found,
-                                         None if pivot else lang, ran):
-                    if not reply:
-                        status(t("Answering..."), BUSY)
-                    reply += tok
-                    if (r := control.RUN_TAG.search(reply)) and r.group(0).endswith("\n") and len(ran_log) < 4:
-                        tool = ("run", r)  # whole line written: a command may hold ] itself
-                        break
-                    if (m := control.TAG.search(reply)) and m.group(1) in ("SEARCH", "LOOK") \
-                            and len(control.visible(reply[:m.start()])) < 90:  # a tool, not a tag after a full answer
-                        if m.group(1) == "SEARCH" and web and found is None:
-                            q = (m.group(2) or "").strip()
-                            tool = ("search", asked_en if not q or "search words" in q.lower() else q)
-                            break
-                        if m.group(1) == "LOOK" and not looked:
-                            tool = ("look", None)
-                            break
-                    shown = control.visible(reply)  # action tags are hidden, not read aloud
-                    if pivot:  # translate each finished sentence as it arrives
-                        ends = [m.end() for m in SENTENCE_END.finditer(shown, done_en)]
-                        if not ends:
-                            continue
-                        done_out = (done_out + " " + from_en(shown[done_en:ends[-1]])).strip()
-                        done_en = ends[-1]
-                        shown = done_out
-                    if speak and len(shown) > spoken:
-                        self.tts.feed(shown[spoken:])
-                        spoken = len(shown)
-                    self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
-                if tool is None and not self.cancel and len(ran_log) < 4 and (r := control.RUN_TAG.search(reply)):
-                    tool = ("run", r)  # the reply ended right after the command
-                if tool is None and not self.cancel:  # said it needs a tool instead of using it
-                    said_en = control.visible(reply)
-                    if web and found is None and search.OFFERED.search(said_en):
-                        tool = ("search", asked_en)
-                    elif not looked and control.WANTS_SCREEN.search(said_en):
-                        tool = ("look", None)
-                if tool is None or self.cancel:
-                    break
-                if tool[0] in ("look", "run") and speak:
-                    self.tts.end()  # let it finish "I'm looking, this takes a moment"
-                else:
-                    self.tts.stop()  # drop anything said before the tool; answer again with what it got
-                if tool[0] == "search":
-                    found, sites = self._search(tool[1], rec, asked_en)
-                elif tool[0] == "run":
-                    cmd = tool[1].group(1).strip()
-                    said = control.visible(reply[:tool[1].start()])
-                    if pivot and said:
-                        said = from_en(said)
-                    ran = self._run_command(cmd, said, ran_log)
-                    if ran is None:  # they said no (or Stop): keep what it said, run nothing
-                        reply = reply[:tool[1].start()]
-                        break
-                else:
-                    looked = True
-                    status(t("Looking at your screen... this takes a moment"), BUSY)
-                    got = self._look()
-                    if got:
-                        shot, uri = got[0], got[1]
-                        self._show_look(got[0], notes)
-            final = done_out if pivot and self.cancel else control.visible(reply)
-            if pivot and not self.cancel:
-                final = (done_out + " " + from_en(final[done_en:])).strip()
-                if speak and len(final) > spoken:
-                    self.tts.feed(final[spoken:])
-            asked = " ".join([m["content"] for m in rec.history[-2:] if m["role"] == "user"] + [asked_en])
+                    return
+                shown = en
+                if pivot:  # translate each finished sentence
+                    ends = [m.end() for m in SENTENCE_END.finditer(en, live["en"])]
+                    if not ends:
+                        return
+                    live["out"] = (live["out"] + " " + tr_en(en[live["en"]:ends[-1]])).strip()
+                    live["en"] = ends[-1]
+                    shown = live["out"]
+                if stream_voice:
+                    if not live["begun"]:
+                        self._wait_voice()
+                        self.tts.begin(lang)
+                        live["begun"] = True
+                    said = control.speech(shown)
+                    if len(said) > live["spoken"]:
+                        self.tts.feed(said[live["spoken"]:])
+                        live["spoken"] = len(said)
+                self.ui(lambda r=shown: self.stream_to_ai(r or "..."))
+
+            def look():
+                got = self._look()
+                if not got:
+                    return None
+                self._show_look(got[0], notes)
+                return got[1]
+
+            def announce(line: str):
+                status(line)
+                if speak and not self.cancel:
+                    self.tts.speak(line)
+
+            hooks = pipeline.Hooks(status=status, trace=self.set_trace, announce=announce, look=look,
+                                   search=self._search, draft=draft, cancelled=lambda: self.cancel,
+                                   run=lambda cmd, why: self._run_command(cmd, tr_en(why) if pivot else why, notes))
+            self.set_trace("")
             strict = pivot or lang in control.TYPE_WORDS_FOR
-            actions = [] if self.cancel else control.parse(reply, asked, strict, asked_en)
-            if speak and actions and not self.cfg["allow_keys"]:
-                self.tts.feed(" " + t("Should I do it? Say yes or no."))
-            if speak:
-                self.tts.stop() if self.cancel else self.tts.end()
-            shown = final
-            cited = {int(n) for n in re.findall(r"\[(\d+)\]", final)}
-            links = [x for x in sites if x[0] in cited] or sites[:4] if final and sites else []
-            if final:
+            res = pipeline.Pipeline(self.llm, hooks, self.cfg["web"], check).run(
+                list(rec.messages), asked_en, uri, None if pivot else lang, strict)
+
+            if self.cancel:
+                final = live["out"] if pivot else res.talk
+            elif pivot:
+                # unchanged by the Checker: keep what was already translated, translate the rest
+                final = (live["out"] + " " + tr_en(res.talk[live["en"]:])).strip() if res.checked != "fixed" \
+                    else tr_en(res.talk)
+            else:
+                final = res.talk
+            shown = final + (f"\n[CODE]\n{res.code}\n[/CODE]" if res.code and not self.cancel else "")
+            actions = [] if self.cancel else res.actions
+            if speak and not self.cancel and final:
+                said = control.speech(final)
+                if not live["begun"]:
+                    self._wait_voice()
+                    self.tts.begin(lang)
+                    live["spoken"] = 0
+                if len(said) > live["spoken"]:
+                    self.tts.feed(said[live["spoken"]:] if live["begun"] and stream_voice else said)
+                if actions and not self.cfg["allow_keys"]:
+                    self.tts.feed(" " + t("Should I do it? Say yes or no."))
+                self.tts.end()
+            elif self.cancel:
+                self.tts.stop()
+            if shown:
                 self.ui(lambda r=shown: self.stream_to_ai(r))
-            if links:
-                self.ui(lambda: self.links_row(links))
+            if res.links and final and not self.cancel:
+                self.ui(lambda: self.links_row(res.links))
             if actions:
                 self.ui(lambda: self.confirm_card(actions, rec))
-            if not reply:
+            if not final:
                 self.ui(lambda: self.stream_to_ai(t("(stopped)")))
             else:
-                said = asked_en + ("\n(I shared a screenshot of my screen.)" if uri else "")
-                rec.add("user", text, said, user_shot)  # the AI gets text only; the picture stays on screen
+                rec.add("user", text, res.user_content or asked_en, shot)  # the AI gets text only; the picture stays
                 for n in notes:
                     rec.add("note", n[0], "", n[1])
-                rec.add("assistant", shown, control.TAG.sub(lambda m: "" if m.group(1) in ("SEARCH", "LOOK", None) else m.group(0), reply)
-                        + "".join(f"\n({x})" for x in ran_log))
-                if links:
-                    rec.messages[-1]["links"] = [list(x) for x in links]
+                rec.add("assistant", shown, res.talk)
+                if res.code:
+                    rec.messages[-1]["code"] = res.code
+                if res.links:
+                    rec.messages[-1]["links"] = [list(x) for x in res.links]
+                rec.messages[-1]["route"] = res.route
                 rec.save()
         except Exception as e:
             if not self.cancel:
@@ -1144,6 +1186,16 @@ class App:
             self.lock.release()
             self.idle_status()
             self.ui(self._auto_listen)
+            self.run_bg(self._read_ahead)
+
+    def _read_ahead(self):
+        """After an answer (once the voice is done, so it never stutters): the Router reads the chat so far,
+        so the next question only has its own words left to read."""
+        while self.tts.speaking() and not self.cancel:
+            time.sleep(0.3)
+        llm = self.llm
+        if llm and not self.cancel and not self.lock.locked() and i18n.native():
+            pipeline.prewarm(llm, list(self.chat_rec.messages), "", self.cfg["web"])
 
     def on_talk(self):
         if not self.recording and not i18n.cur().whisper:
@@ -1338,9 +1390,10 @@ class App:
             self.ui(lambda: self.pending_yes and self.pending_yes(False))
         return box.get("yes", False)
 
-    def _run_command(self, cmd: str, said: str, ran_log: list):
-        """The AI wants to run a command: show what it will do + the command, ask EVERY time (yes said or pressed),
-        then run it hidden in the background. From a background thread. -> output for the AI, or None if not run."""
+    def _run_command(self, cmd: str, said: str, notes: list):
+        """The Terminal wants to run a command: show what it will do + the command, ask EVERY time (yes said or
+        pressed; the plain-words part is read aloud, never the command), then run it hidden in the background.
+        From a background thread. -> (exit code, output), or None if not run."""
         ev, box = threading.Event(), {}
         what = said.strip() or t("Run a command on your computer.")
         q = t("Should I run this? Say or press Yes.")
@@ -1355,7 +1408,8 @@ class App:
             self._ask_yes(f"{t('I want to run a command:')}\n{what}\n\n$ {cmd}\n\n{q}", done, before)
             self.set_status(q)
             if self.cfg["speak"]:
-                self.tts.speak(q)
+                self._wait_voice()
+                self.tts.speak(f"{what} {q}")
             self._auto_listen(force=True)
         self.ui(show)
         ev.wait(300)
@@ -1363,7 +1417,8 @@ class App:
             self.ui(lambda: self.pending_yes and self.pending_yes(False))
             ev.wait(2)
         if not box.get("yes") or self.cancel:
-            ran_log.append(f"I did not allow running: {cmd}")
+            no = t("Okay, I won't run it.")
+            notes.append((f"{what}\n\n$ {cmd}\n\n{no}", None))
             return None
         if self.recording and not self._talking():
             self.ui(self._stop_listening)
@@ -1377,8 +1432,8 @@ class App:
             (f"\n{preview}" if preview else "")
         msg = box["msg"]
         self.ui(lambda: msg.winfo_exists() and msg.configure(text=f"{what}\n\n$ {cmd}\n\n{result}"))
-        ran_log.append(f"Ran `{cmd}`, exit code {code}. Output: {out[:500] or '(none)'}")
-        return f"I allowed it. The command `{cmd}` finished with exit code {code}. Its output:\n{out or '(no output)'}"
+        notes.append((f"{what}\n\n$ {cmd}\n\n{result}", None))
+        return code, out
 
     def _keep_note(self, rec, text: str):
         if rec is not None:
@@ -1425,6 +1480,7 @@ class App:
     def new_chat(self):
         self.on_stop()
         self.chat_rec = chats.Chat()
+        self.set_trace("")
         if self.chat_list:
             self.toggle_chats()
         self.clear_attachment()
@@ -1432,9 +1488,9 @@ class App:
         self._prewarm_history()
 
     def _prewarm_history(self):
-        llm, hist = self.llm, list(self.history)
+        llm, msgs = self.llm, list(self.chat_rec.messages)
         if llm and not self.lock.locked():
-            self.run_bg(lambda: llm.prewarm(hist, ""))
+            self.run_bg(lambda: pipeline.prewarm_chat(llm, msgs))
 
     # ---------- earlier chats ----------
     def toggle_chats(self):
@@ -1704,6 +1760,11 @@ class App:
             llm.web = web.get()
         ctk.CTkSwitch(body, text=t("Search the web for up-to-date answers"), variable=web, font=self.f_body,
                       text_color=TEXT, command=set_web).pack(padx=16, pady=(6, 6), anchor="w")
+
+        checked = ctk.BooleanVar(value=self.cfg["double_check"])
+        ctk.CTkSwitch(body, text=t("Double-check answers before reading them out (a little slower)"),
+                      variable=checked, font=self.f_body, text_color=TEXT,
+                      command=lambda: self.cfg.set("double_check", checked.get())).pack(padx=16, pady=(6, 6), anchor="w")
 
         ctk.CTkLabel(body, text=t("Text size"), font=self.f_big, text_color=TEXT).pack(padx=16, pady=(12, 2), anchor="w")
         names = {t(n): n for n in SIZES}

@@ -5,6 +5,8 @@ The model writes action tags in its reply, run in order. The first time the user
     [TYPE: hello there]     types the text
     [KEYS: ctrl+c]          presses a shortcut (keys joined with +)
     [RUN: command]          runs a shell command in the background (no terminal window); asked EVERY time
+Code boxes ([CODE] ... [/CODE], or markdown ``` fences) stay in the shown text: the UI draws them, speech skips them.
+The AI team and its rules: roles.py.
 """
 import os
 import platform
@@ -20,7 +22,9 @@ from .i18n import t
 MAC = platform.system() == "Darwin"
 TAG = re.compile(r"\[RUN:[^\n]*(?:\]|$)|\[(TYPE|KEYS|SEARCH|LOOK)(?::\s*(.*?))?\]", re.S)  # tools (SEARCH/LOOK/RUN) never shown; RUN runs to the line's last ]
 RUN_TAG = re.compile(r"\[RUN:[ \t]*(.+)\][ \t]*(?:\n|$)")  # finished: whole line written (commands may hold ] themselves)
-PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?|S(E(A(R(C(H)?)?)?)?)?|L(O(O(K)?)?)?|R(U(N)?)?)?(:[^\n]*)?$")  # tag still being written
+PARTIAL_TAG = re.compile(r"\[(T(Y(P(E)?)?)?|K(E(Y(S)?)?)?|S(E(A(R(C(H)?)?)?)?)?|L(O(O(K)?)?)?|R(U(N)?)?|/?C(O(D(E)?)?)?|/)?(:[^\n]*)?$")  # tag still being written
+FENCE = re.compile(r"```[^\n`]*\n?(.*?)(```|$)", re.S)  # markdown code -> [CODE] box
+CODE = re.compile(r"\[CODE\][ \t]*\n?(.*?)(\n?[ \t]*\[/CODE\]|$)", re.S)  # open box (still streaming) runs to the end
 
 KEY_ALIASES = {
     "control": "ctrl", "cmd": "command", "win": "win", "windows": "win", "super": "win",
@@ -95,6 +99,7 @@ def parse(reply: str, user_text: str = "", strict: bool = True, current: str = "
     a lone key like Enter only if the user named it, typing only if the user asked for something to be typed
     (checked when strict and we know the words for 'type' in their language)."""
     out = []
+    reply = CODE.sub("", reply)  # a tag inside code is just code
     if current and CHIT_CHAT.match(current.strip()):
         return out
     may_type = not strict or not user_text or bool(ASKED_TO_TYPE.search(user_text))
@@ -105,16 +110,55 @@ def parse(reply: str, user_text: str = "", strict: bool = True, current: str = "
         elif kind == "KEYS" and (keys := parse_keys(val)):
             if len(keys) == 1 and keys[0] in LONE_KEYS and user_text and \
                     not re.search(rf"\b{keys[0]}\b", user_text, re.I) and \
-                    not (keys[0] == "enter" and (out or SUBMIT.search(user_text))):  # "press Enter" out of nowhere
+                    not (keys[0] == "enter" and SUBMIT.search(user_text)):  # "press Enter" out of nowhere
                 continue
             out.append(Action("keys", keys))
     return out[:8]
 
 
 def visible(reply: str) -> str:
-    """Reply text without action tags (also hides a tag that is still streaming in)."""
-    text = TAG.sub("", reply).replace("`", "")
+    """Reply text without action tags (also hides a tag that is still streaming in). Code boxes stay."""
+    text = FENCE.sub(lambda m: f"[CODE]\n{m.group(1)}" + ("\n[/CODE]" if m.group(2) else ""), reply)
+    parts = segments(text)
+    text = "".join(f"[CODE]\n{v.strip(chr(10)).rstrip()}\n[/CODE]\n" if code else TAG.sub("", v).replace("`", "")
+                   for code, v in parts)  # a box still streaming in is shown closed
     return PARTIAL_TAG.sub("", text).rstrip()
+
+
+def segments(text: str) -> list[tuple[bool, str]]:
+    """[(is_code, text)]: prose and code boxes in order (last box may still be open)."""
+    out, i = [], 0
+    for m in CODE.finditer(text):
+        out.append((False, text[i:m.start()]))
+        out.append((True, m.group(1) if m.group(2) else PARTIAL_TAG.sub("", m.group(1))))
+        i = m.end()
+    out.append((False, text[i:]))
+    return [x for x in out if x[0] or x[1].strip()] or [(False, "")]
+
+
+def code_open(reply: str) -> bool:
+    """A code box is still being written (reply = raw streamed text)."""
+    ms = list(CODE.finditer(FENCE.sub(lambda m: "[CODE]" + m.group(1) + ("[/CODE]" if m.group(2) else ""), reply)))
+    return bool(ms) and not ms[-1].group(2)
+
+
+# looks like a command, code or a path: never read aloud, even when it slipped into the words
+CODEISH = re.compile(r"`|^\s*\$ |\s--?[a-z][\w=-]*|\s\|\s*\w|\b(sudo|apt-get|winget|powershell|cmd\.exe|chmod|chown)\b|"
+                     r"\b(apt|pip3?|npm|choco|brew) (install|remove|update|upgrade)\b|"
+                     r"\b(rm|du|df|ls|cd|mkdir|grep|curl|wget|python3?|bash|cat|echo)\s+(-|~|/|\.|\$|\w+\.\w{1,4}\b)|"
+                     r"[A-Za-z]:\\|(^|\s)~?/[\w.-]+/|\w+\(\)|https?://\S+|www\.\S+", re.M)
+
+
+def speech(shown: str) -> str:
+    """What is read aloud: the words, never the code (boxes, and any sentence that looks like code)."""
+    words = "\n".join(v.strip() for code, v in segments(shown) if not code)
+    return " ".join(x for x in re.split(r"(?<=[.!?:])\s+", words) if not CODEISH.search(x)) if CODEISH.search(words) \
+        else words
+
+
+def markdown(shown: str) -> str:
+    """Code boxes as ``` fences (copying the chat)."""
+    return CODE.sub(lambda m: f"```\n{m.group(1)}\n```", shown)
 
 
 def type_text(text: str) -> None:

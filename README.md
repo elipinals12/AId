@@ -58,16 +58,38 @@ A free AI helper for people who find computers hard. It sits on one side of the 
 | **Stop** | Shuts AId down completely. |
 | **New chat** / **Chats** | Start fresh / reopen any earlier chat (screenshots kept, click to enlarge) and keep going. |
 | **◀ ▶** | Flip sides. Drag the edge to resize. |
-| **Settings** | Language, read aloud, hands-free, voice speed (0.25×–3×), ask before looking / pressing keys, web search on/off, text size. **Advanced**: AI model. |
+| **Settings** | Language, read aloud, hands-free, voice speed (0.25×–3×), ask before looking / pressing keys, web search on/off, double-check answers on/off, text size. **Advanced**: AI model. |
 
-**Tools the AI uses by itself, only when needed (each one is slow):**
+**Code boxes:** code, commands and file text always appear in a dark box with a **Copy** button, and are never read aloud (even if some slips into a sentence, that sentence is skipped by the voice).
 
-| Tag the AI writes | Does |
-|---|---|
-| `[SEARCH: words]` | Only for facts that change (news, weather, prices, scores, who holds a job now; never for computer help). A quick extra AI step first works out the best search words from the whole chat (e.g. "weather tomorrow?" → the town you mentioned earlier). Searches the web (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages and answers from them, citing [1], [2]; clickable source links appear under the answer. |
-| `[LOOK]` | Says "this takes a moment", takes a screenshot and answers again with it, like pressing **Show my screen** itself (also automatic for "what's this error on my screen?"). The screenshot shows small in the chat; click to enlarge. |
-| `[KEYS: ctrl+c]` / `[TYPE: text]` | Presses keys / types, several in a row, in the window you used last. Only when you ask; never for greetings or small talk. What it pressed/typed stays in the chat. |
-| `[RUN: command]` | Runs a command hidden in the background (no terminal window; cmd on Windows, bash on Mac/Linux, from your home folder). First says in one sentence what it will do; a card shows that plus the command and asks **every time** (say or press Yes). Output goes back to the AI, which tells you the result. Stopped by **Interrupt** or after 2 min; can't answer prompts (e.g. passwords). Command + result stay in the chat. |
+**Under the hood:** a small grey line under the status shows where your question is right now, e.g. `Router → search › Googler: “rain tomorrow Lyon” › read 4 sites › Googler ✓ › Talker ✓ › Checker ✓`.
+
+## How it thinks: an assembly line of AI helpers
+
+Small local AIs get confused when one answer has to decide, search, read pages, write commands *and* talk kindly all at once. So AId splits every question into steps. Each step is a helper with its own short rule list, sees only what it needs, and (where the app reads its answer) is **forced into an exact output format** while it writes, so it can't ramble or break the format.
+
+```
+you ──► Router ──► one helper ───────────────► Talker ──► Checker ──► shown + read aloud
+          │         Googler  (web)                ▲          │
+          │         Eyes     (screen)             │          └─ FIX: rewrites a bad reply
+          │         Hands    (keys / typing)      │
+          │         Terminal (commands)           │
+          │         Coder    (code box)           │
+          └───────── plain-word "team notes" ─────┘
+```
+
+| Helper | Sees | Does |
+|---|---|---|
+| **Router** | your newest message + the last few lines | Picks ONE helper and writes a self-contained task ("will it rain tomorrow?" → *Find tomorrow's rain forecast for Lyon, France*). Skipped for "hi" / "thanks". |
+| **Googler** | only the task, then the web pages | Turns the task into good search words (+ the town for weather), searches (Bing, DuckDuckGo, Wikipedia; weather from wttr.in), reads the top pages and writes a short fact sheet with source numbers [1]. Clickable sources appear under the answer. |
+| **Eyes** | only the screenshot + task | Says which app is open, copies error text word for word, says where the buttons are. Says "this takes a moment" first. Also runs first when you press **Show my screen** or ask about "this error on my screen". |
+| **Hands** | only the task | Keys and typing in the window you used last (asks once, the first time). Never types commands to run them. |
+| **Terminal** | only the task, then the output | Writes ONE safe command + a plain sentence of what it does. A card shows both and asks **every time** (the plain sentence is read aloud, never the command). Runs it hidden (no window, from your home folder, stopped by **Interrupt** or after 2 min), reads the output and reports the result in plain words; may need up to 3 commands. Admin rights: a password window on Linux/Mac (never `sudo`). |
+| **Coder** | only the task (+ the code it showed before, to change it) | Writes code for the code box. |
+| **Talker** | the chat + the helpers' plain-word notes | The only voice you hear: short, kind, plain words, never code. |
+| **Checker** | your message, the notes, the Talker's draft | Says OK, or FIX with a corrected reply (code read aloud, claims nothing backs up, facts not in the notes, too long, wrong language). An automatic rule check runs first and tells it what it found. Turn off in Settings for faster answers. |
+
+All helpers are the **same model** on your computer wearing different hats, so it needs no extra memory. Each helper's rules are read once and saved (to disk too), and the conversation stays cached, so switching hats only reads the few new words. While you type or talk, and right after each answer, the Router already reads along. Every rule list is plain bullet points in [`aid/roles.py`](aid/roles.py), easy to read and edit; the line itself is [`aid/pipeline.py`](aid/pipeline.py).
 
 AId remembers the whole conversation. Old screenshots stay in the chat but only the text goes back to the AI, so it stays fast.
 
@@ -97,7 +119,7 @@ Mac: allow **Microphone**, **Accessibility** (typing) and **Screen Recording** (
 
 ## AI models
 
-One vision model reads text and screenshots. AId picks the biggest that fits in total memory while leaving ≥4 GB (or ¼ of RAM) for other apps (16 GB → Medium); on CPU it stops at Medium. Change it in **Settings → Advanced**. Starts with whatever is already downloaded, fetches the best one in the background and switches when idle. Falls back to a smaller one if loading fails.
+One vision model reads text and screenshots and plays every helper above. AId picks the biggest that fits in total memory while leaving ≥4 GB (or ¼ of RAM) for other apps (16 GB → Medium); on CPU it stops at Medium. Change it in **Settings → Advanced**. Starts with whatever is already downloaded, fetches the best one in the background and switches when idle. Falls back to a smaller one if loading fails.
 
 | Size | Model | Needs |
 |---|---|---|
@@ -106,7 +128,7 @@ One vision model reads text and screenshots. AId picks the biggest that fits in 
 | Large | Qwen2.5-VL 32B | 25 GB |
 | Huge | Qwen2.5-VL 72B | 55 GB |
 
-Text replies start almost instantly: AId reads along while you type or talk, and the conversation stays cached. Its instructions are read once and saved, so later starts skip that (~20 s on CPU). Screenshot questions are slower on CPU (up to a minute).
+Each helper only reads what's new: AId reads along while you type or talk, and every helper's rules plus the conversation stay cached (rules are read once, saved to disk, ~1–2 min the very first time on CPU). A question passes through 3–5 helpers, so a CPU-only computer takes roughly 5–20 s with Small and 15–60 s with Medium; a GPU or Apple chip is much faster. Screenshot questions are slower on CPU (up to a minute).
 
 ## Under the hood
 

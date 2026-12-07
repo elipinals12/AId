@@ -108,6 +108,12 @@ def run() -> int:
         acts = control.parse("Copying it now.\n[KEYS: ctrl+c]", "copy it for me")
         check(len(acts) == 1 and acts[0].kind == "keys", f"got {acts}")
         check(control.visible("Typing.\n[TYPE: abc]").strip() == "Typing.", "tags hidden")
+        shown = control.visible("Here it is.\n```python\nprint([1])\n```\nPress Copy.")
+        segs = [(c, v.strip()) for c, v in control.segments(shown)]
+        check(segs == [(False, "Here it is."), (True, "print([1])"), (False, "Press Copy.")],
+              f"code box: {control.segments(shown)}")
+        check(control.speech(shown) == "Here it is.\nPress Copy.", "code never read aloud")
+        check(not control.parse("[CODE]\n[KEYS: ctrl+c]\n[/CODE]", "copy it for me"), "tags in code are code")
 
     @step("press a key (shift)", optional=True, desktop=True)
     def _():
@@ -213,14 +219,16 @@ def run() -> int:
             llm.load()
             return f"{llm.model.name} on {'GPU' if llm.ngl else 'CPU'}"
 
-        @step("AI: read instructions + save cache")
+        @step("AI: read every role's rules + save them")
         def _():
+            from . import pipeline
             llm = ctx["llm"]
             t0 = time.time()
-            llm.prewarm([], "")
+            rules = pipeline.all_rules()
+            llm.warm(rules)
             ctx["first"] = time.time() - t0
-            llm.save_cache()
-            check(llm._cache_path().exists(), "cache file")
+            missing = [r for r in rules if not llm._disk(r).exists()]
+            check(not missing, f"no saved rules for {missing}")
 
         @step("AI: cached start is fast")
         def _():
@@ -229,9 +237,10 @@ def run() -> int:
             llm = ctx["llm"] = LLM(ctx["hw"], "small", lambda *a: None)
             llm.load()
             t0 = time.time()
-            llm.prewarm([], "")
+            from . import pipeline
+            llm.warm(pipeline.all_rules())
             took = time.time() - t0
-            check(len(getattr(llm, "_cached", None) or []) > 300, "saved instructions were not reused")
+            check(llm.from_disk >= 9, f"only {llm.from_disk} saved rules were reused")
             check(took < max(8.0, ctx.get("first", 99) / 2), f"cached {took:.1f}s vs first {ctx.get('first', 0):.1f}s")
             return f"{took:.1f}s (first time {ctx.get('first', 0):.1f}s)"
 
@@ -240,6 +249,38 @@ def run() -> int:
             out = "".join(ctx["llm"].chat([], "Say hello in three words.", None, lambda: False))
             check(out.strip(), "empty answer")
             return repr(out[:60])
+
+        @step("AI team: the Router picks the right helper")
+        def _():
+            from . import pipeline
+            cases = {"how do I copy text?": "chat", "copy it for me": "do", "how much free disk space do I have?": "run",
+                     "write me a python line that prints hello": "code", "what is a keyboard?": "chat"}
+            got = {q: pipeline.Pipeline(ctx["llm"], pipeline.Hooks(), False, False).route([], q, True, [])[0]
+                   for q in cases}
+            wrong = {q: g for q, g in got.items() if g != cases[q]}
+            check(len(wrong) <= 1, f"wrong routes: {wrong}")
+            return f"{len(cases) - len(wrong)}/{len(cases)} right"
+
+        @step("AI team: a command's result comes back in plain words, never the command")
+        def _():
+            from . import pipeline
+            asked = []
+            hooks = pipeline.Hooks(run=lambda cmd, why: asked.append((cmd, why)) or
+                                   (0, "Filesystem  Size  Used Avail Use% Mounted on\n/dev/sda2  468G  350G  95G  79% /"))
+            r = pipeline.Pipeline(ctx["llm"], hooks, False, True).run([], "how much space is left on my computer?")
+            check(asked, f"no command was asked for (route {r.route})")
+            check("95" in r.talk, f"said {r.talk!r}")
+            check(not pipeline.lint(r.talk)[1], f"not plain: {r.talk!r}")
+            return repr(r.talk[:70])
+
+        @step("AI team: code goes in the box, the reply stays plain")
+        def _():
+            from . import control, pipeline
+            r = pipeline.Pipeline(ctx["llm"], pipeline.Hooks(), False, True).run(
+                [], "write me a python line that prints hello")
+            check("print" in r.code, f"code {r.code!r}")
+            check("print(" not in control.speech(r.talk), f"said {r.talk!r}")
+            return repr(r.talk[:60])
 
         @step("AI: Stop interrupts at once")
         def _():

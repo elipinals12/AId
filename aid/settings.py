@@ -11,6 +11,7 @@ DEFAULTS = {
     "allow_keys": False,   # said yes once to the AI pressing keys / typing
     "allow_look": False,   # said yes once to the AI looking at the screen
     "web": True,           # search the web when a question needs fresh facts
+    "double_check": True,  # the Checker reads every answer before it's spoken (a little slower)
     "text_size": "Normal", # Small / Normal / Large / Extra large
     "model": "auto",       # "auto" or a tier key from models.TIERS
     "side": "right",       # window docked to the left or right edge of the screen
